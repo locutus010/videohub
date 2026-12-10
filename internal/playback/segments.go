@@ -27,22 +27,35 @@ func Keyframes(ctx context.Context, ffprobe, path string) ([]float64, error) {
 	// Negative Startzeiten (Audio-Vorlauf) verschiebt ffmpeg nicht, nur positive.
 	startTime, _ := strconv.ParseFloat(strings.TrimSpace(string(startOut)), 64)
 	startTime = math.Max(startTime, 0)
+	// Nur Paket-Kopfdaten lesen, nichts dekodieren: auch bei langen 4K-Dateien schnell.
 	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0",
-		"-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", path).Output()
+		"-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		return nil, fmt.Errorf("Schlüsselbilder lesen: %w", err)
 	}
-	var kf []float64
+	return parseKeyframePackets(out, startTime), nil
+}
+
+// parseKeyframePackets liest Zeilen "pts_time,flags" (Dekodierreihenfolge) und liefert die
+// Zeitpunkte der Schlüsselbild-Pakete aufsteigend, relativ zu startTime. Liegt ein
+// Schlüsselbild vor startTime, zählt das erste davon als 0, die übrigen davor entfallen.
+func parseKeyframePackets(out []byte, startTime float64) []float64 {
+	var pts []float64
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
-		f := strings.TrimSuffix(strings.TrimSpace(sc.Text()), ",")
-		if f == "" || f == "N/A" {
+		ptsField, flags, ok := strings.Cut(strings.TrimSpace(sc.Text()), ",")
+		if !ok || !strings.Contains(flags, "K") || ptsField == "N/A" {
 			continue
 		}
-		v, err := strconv.ParseFloat(f, 64)
+		v, err := strconv.ParseFloat(ptsField, 64)
 		if err != nil {
 			continue
 		}
+		pts = append(pts, v)
+	}
+	sort.Float64s(pts)
+	var kf []float64
+	for _, v := range pts {
 		v -= startTime
 		if v < 0 {
 			if len(kf) > 0 {
@@ -52,8 +65,7 @@ func Keyframes(ctx context.Context, ffprobe, path string) ([]float64, error) {
 		}
 		kf = append(kf, v)
 	}
-	sort.Float64s(kf)
-	return kf, nil
+	return kf
 }
 
 // PlanSegments liefert die Startzeiten der Segmente. Ohne Schlüsselbilder im festen
