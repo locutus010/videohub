@@ -15,8 +15,18 @@ import (
 // SegmentTarget ist die Ziellänge eines HLS-Segments in Sekunden.
 const SegmentTarget = 6.0
 
-// Keyframes liefert die Zeitpunkte aller Schlüsselbilder des ersten Videostroms, aufsteigend.
+// Keyframes liefert die Zeitpunkte aller Schlüsselbilder des ersten Videostroms, aufsteigend,
+// relativ zur Container-Startzeit.
 func Keyframes(ctx context.Context, ffprobe, path string) ([]float64, error) {
+	startOut, err := exec.CommandContext(ctx, ffprobe, "-v", "error",
+		"-show_entries", "format=start_time", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return nil, fmt.Errorf("Startzeit lesen: %w", err)
+	}
+	// ffmpeg rechnet -ss und Segmentzeiten relativ zur Container-Startzeit.
+	// Negative Startzeiten (Audio-Vorlauf) verschiebt ffmpeg nicht, nur positive.
+	startTime, _ := strconv.ParseFloat(strings.TrimSpace(string(startOut)), 64)
+	startTime = math.Max(startTime, 0)
 	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0",
 		"-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0", path).Output()
 	if err != nil {
@@ -32,6 +42,13 @@ func Keyframes(ctx context.Context, ffprobe, path string) ([]float64, error) {
 		v, err := strconv.ParseFloat(f, 64)
 		if err != nil {
 			continue
+		}
+		v -= startTime
+		if v < 0 {
+			if len(kf) > 0 {
+				continue
+			}
+			v = 0
 		}
 		kf = append(kf, v)
 	}

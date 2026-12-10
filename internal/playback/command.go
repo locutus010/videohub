@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"fmt"
 	"math"
 	"path/filepath"
 	"strconv"
@@ -18,6 +19,8 @@ type CmdInput struct {
 	From                int
 }
 
+const cutSlack = 0.1
+
 func sec(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) }
 
 // secFloor rundet auf ganze Millisekunden ab, damit ein Schlüsselbild bei genau
@@ -26,13 +29,21 @@ func secFloor(v float64) string { return sec(math.Floor(v*1000+1e-6) / 1000) }
 
 // BuildArgs baut die ffmpeg-Argumente (ohne Programmnamen), die die Segmente
 // From.. als OutDir/<n>.ts schreiben. Der Aufruf erfolgt immer ohne Shell.
-func BuildArgs(in CmdInput) []string {
+func BuildArgs(in CmdInput) ([]string, error) {
+	if in.From < 0 || in.From >= len(in.Starts) {
+		return nil, fmt.Errorf("Segment %d liegt außerhalb des Plans (%d Segmente)", in.From, len(in.Starts))
+	}
 	from := in.Starts[in.From]
-	var rel []string
+	var rel, cuts []string
 	for _, s := range in.Starts[in.From+1:] {
 		rel = append(rel, sec(s-from))
+		// Der Segment-Muxer verfehlt ein Schlüsselbild, das exakt auf der Schnittzeit
+		// liegt (Vergleich über DTS), und schneidet dann ein Segment zu spät. Etwas früher
+		// schneiden; zwischen Schnittzeit und Schlüsselbild liegt kein anderes.
+		cuts = append(cuts, sec(math.Max(s-from-cutSlack, 0.001)))
 	}
 	relList := strings.Join(rel, ",")
+	cutList := strings.Join(cuts, ",")
 
 	// Eingangs-Seek und Ausgangs-Offset müssen derselbe Wert sein: ffmpeg zieht -ss von
 	// allen Zeitstempeln ab, output_ts_offset gibt es zurück, die Zeitstempel bleiben also
@@ -84,8 +95,8 @@ func BuildArgs(in CmdInput) []string {
 	}
 
 	a = append(a, "-f", "segment", "-segment_format", "mpegts")
-	if relList != "" {
-		a = append(a, "-segment_times", relList)
+	if cutList != "" {
+		a = append(a, "-segment_times", cutList)
 	} else {
 		a = append(a, "-segment_time", "1000000")
 	}
@@ -94,5 +105,5 @@ func BuildArgs(in CmdInput) []string {
 	a = append(a, "-segment_start_number", strconv.Itoa(in.From),
 		"-reset_timestamps", "0", "-output_ts_offset", seek, "-segment_format_options", "mpegts_copyts=1",
 		filepath.Join(in.OutDir, "%d.ts"))
-	return a
+	return a, nil
 }

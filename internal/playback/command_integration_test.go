@@ -15,17 +15,23 @@ import (
 )
 
 // makeGOPVideo erzeugt ein 30-s-MKV mit Schlüsselbild alle 2 s (H.264 + AAC).
-func makeGOPVideo(t *testing.T, dir string) string {
+func makeGOPVideo(t *testing.T, dir string, tsOffset bool) string {
 	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg nicht verfügbar")
 	}
 	p := filepath.Join(dir, "a b#1 & 'x'.mkv")
-	out, err := exec.Command("ffmpeg", "-v", "error", "-y",
+	var extra []string
+	if tsOffset { // MPEG-TS mit Container-Startzeit ≠ 0 (wie Rundfunk-Mitschnitte)
+		p = filepath.Join(dir, "a b#1 & 'x'.ts")
+		extra = []string{"-output_ts_offset", "1.4", "-f", "mpegts"}
+	}
+	args := append([]string{"-v", "error", "-y",
 		"-f", "lavfi", "-i", "testsrc2=s=320x180:r=25:d=30",
 		"-f", "lavfi", "-i", "sine=frequency=440:d=30",
 		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
-		"-c:a", "aac", "-shortest", p).CombinedOutput()
+		"-c:a", "aac", "-shortest"}, extra...)
+	out, err := exec.Command("ffmpeg", append(args, p)...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("Testvideo: %v\n%s", err, out)
 	}
@@ -52,8 +58,9 @@ func videoStart(t *testing.T, path string) float64 {
 
 func runSegments(t *testing.T, in CmdInput) {
 	t.Helper()
-	if out, err := exec.Command(in.FFmpeg, BuildArgs(in)...).CombinedOutput(); err != nil {
-		t.Fatalf("ffmpeg: %v\n%s\n%v", err, out, BuildArgs(in))
+	args := mustArgs(t, in)
+	if out, err := exec.Command(in.FFmpeg, args...).CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg: %v\n%s\n%v", err, out, args)
 	}
 }
 
@@ -73,8 +80,9 @@ func checkSegments(t *testing.T, dir string, starts []float64, from int) {
 	}
 }
 
-func segmentCase(t *testing.T, d Decision) {
-	src := makeGOPVideo(t, t.TempDir())
+func segmentCase(t *testing.T, d Decision, tsOffset bool) {
+	t.Helper()
+	src := makeGOPVideo(t, t.TempDir(), tsOffset)
 	kf, err := Keyframes(context.Background(), "ffprobe", src)
 	if err != nil || len(kf) < 10 {
 		t.Fatalf("Keyframes: %v %v", kf, err)
@@ -92,9 +100,17 @@ func segmentCase(t *testing.T, d Decision) {
 }
 
 func TestRemuxPlaysBack(t *testing.T) {
-	segmentCase(t, Decision{Mode: ModeRemux, CopyAudio: true})
+	segmentCase(t, Decision{Mode: ModeRemux, CopyAudio: true}, false)
 }
 
 func TestCPUTranscodeSegments(t *testing.T) {
-	segmentCase(t, Decision{Mode: ModeTranscode, Encoder: EncoderCPU, CopyAudio: true})
+	segmentCase(t, Decision{Mode: ModeTranscode, Encoder: EncoderCPU, CopyAudio: true}, false)
+}
+
+func TestRemuxStartOffsetSource(t *testing.T) {
+	segmentCase(t, Decision{Mode: ModeRemux, CopyAudio: true}, true)
+}
+
+func TestCPUTranscodeStartOffsetSource(t *testing.T) {
+	segmentCase(t, Decision{Mode: ModeTranscode, Encoder: EncoderCPU, CopyAudio: true}, true)
 }
