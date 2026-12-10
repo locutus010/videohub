@@ -3,12 +3,14 @@ package api
 
 import (
 	"encoding/json"
+	"io/fs"
 	"net/http"
 
 	"github.com/locutus010/videohub/internal/auth"
 	"github.com/locutus010/videohub/internal/db"
 	"github.com/locutus010/videohub/internal/playback"
 	"github.com/locutus010/videohub/internal/scan"
+	"github.com/locutus010/videohub/web"
 )
 
 // Deps bündelt die Abhängigkeiten der Handler; spätere Aufgaben ergänzen Felder.
@@ -32,6 +34,10 @@ func NewRouter(deps Deps) http.Handler {
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	// Oberfläche: alles außerhalb von /api/. Das spezifischere "/api/" unten hat Vorrang.
+	if dist, err := fs.Sub(web.Dist, "dist"); err == nil {
+		mux.Handle("/", newSPAHandler(dist))
+	}
 	if deps.Auth == nil {
 		return mux
 	}
