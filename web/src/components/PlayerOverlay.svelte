@@ -24,6 +24,13 @@
   let force = $state<Force | undefined>(undefined);
   let loadError = $state('');
   let switching = $state(false);
+  // Seitenleiste mit Bewertung, Tags und Details; der Zustand bleibt über Videos hinweg erhalten.
+  const PANEL_KEY = 'vh.playerPanel';
+  let panelOpen = $state(localStorage.getItem(PANEL_KEY) === '1');
+  function togglePanel() {
+    panelOpen = !panelOpen;
+    localStorage.setItem(PANEL_KEY, panelOpen ? '1' : '0');
+  }
   let media = $state<MediaEl>();
   let skin = $state<HTMLElement>();
   let dialog = $state<HTMLElement>();
@@ -197,7 +204,13 @@
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
     if (e.key === 'Escape') {
       e.preventDefault();
-      onclose();
+      if (panelOpen) togglePanel();
+      else onclose();
+      return;
+    }
+    if (e.key === 'i' || e.key === 'I') {
+      e.preventDefault();
+      togglePanel();
       return;
     }
     // Im Player selbst gelten die gleichen Tasten der Skin.
@@ -263,10 +276,18 @@
 
 <svelte:window {onkeydown} />
 
-<div bind:this={dialog} class="overlay" tabindex="-1" role="dialog" aria-modal="true" aria-label={video?.name ?? 'Video'}>
+<div bind:this={dialog} class="overlay" class:panel-open={panelOpen && !!video} tabindex="-1" role="dialog" aria-modal="true" aria-label={video?.name ?? 'Video'}>
   <button type="button" class="close" onclick={onclose} aria-label="Schließen (Esc)">
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
   </button>
+  {#if video}
+    <button type="button" class="close details" onclick={togglePanel} aria-pressed={panelOpen}
+      aria-label="Details, Bewertung und Tags (i)" title="Details, Bewertung und Tags (i)">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+        <path d="M3.5 12.6V4.5a1 1 0 0 1 1-1h8.1l8 8a1.4 1.4 0 0 1 0 2l-7.1 7.1a1.4 1.4 0 0 1-2 0z" /><circle cx="8.2" cy="8.2" r="1.4" />
+      </svg>
+    </button>
+  {/if}
 
   <div class="stage" style:--ar={aspect}>
     {#if video}
@@ -287,7 +308,7 @@
   </div>
 
   {#if video}
-    <section class="info">
+    <section class="info" aria-label="Details" inert={!panelOpen}>
       <div class="main">
         <h2>{video.name}</h2>
         {#if where}<p class="where">{where}</p>{/if}
@@ -314,24 +335,33 @@
 
 <style>
   .overlay:focus { outline: none; }
-  .overlay { position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #050608;
-    padding: 0 0 32px; animation: in 0.16s ease-out; }
+  .overlay { position: fixed; inset: 0; z-index: 40; overflow: hidden; background: #000;
+    animation: in 0.16s ease-out; --panel: min(400px, 100vw); }
   @keyframes in { from { opacity: 0; } }
   .close { position: fixed; top: 12px; right: 16px; z-index: 1; display: grid; place-items: center;
     width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-dim); }
   .close:hover { color: var(--text); border-color: var(--text-faint); }
+  .close { z-index: 3; }
+  .details { right: 60px; }
+  .details[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); }
   .close svg { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; fill: none; }
   /* Die Bühne füllt das ganze Fenster; das Video wird im eigenen Seitenverhältnis
-     so groß wie möglich skaliert. Die Infos liegen darunter (scrollen). */
-  .stage { position: relative; height: 100vh; height: 100dvh; display: grid; place-items: center; background: #000; }
-  .info { width: min(100% - 56px, 1280px); margin: 0 auto; }
+     so groß wie möglich skaliert. Bewertung, Tags und Details stecken in einer
+     Seitenleiste (Knopf oder Taste i); ist sie offen, rückt das Video zur Seite. */
+  .stage { position: absolute; inset: 0; display: grid; place-items: center; background: #000;
+    transition: right 0.18s ease-out; }
+  .panel-open .stage { right: var(--panel); }
   .skin { display: block; width: min(100%, calc(100dvh * var(--ar))); aspect-ratio: var(--ar); max-height: 100dvh; background: #000;
     --media-accent-color: var(--accent); --media-accent-text-color: var(--accent-ink);
     --media-border-radius: var(--radius); --media-font-family: var(--font); --media-focus-ring-color: var(--accent); }
   .placeholder { border-radius: var(--radius); }
   .err { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; padding: 8px 14px;
     border-radius: var(--radius); background: var(--surface-hi); border: 1px solid var(--line); color: var(--danger); }
-  .info { display: grid; grid-template-columns: 1fr auto; gap: 16px 40px; padding: 18px 2px 0; }
+  .info { position: absolute; top: 0; right: 0; bottom: 0; z-index: 2; width: var(--panel); overflow-y: auto;
+    display: grid; grid-template-columns: 1fr; gap: 20px; align-content: start; padding: 64px 20px 24px;
+    background: var(--surface); border-left: 1px solid var(--line);
+    transform: translateX(100%); transition: transform 0.18s ease-out; }
+  .panel-open .info { transform: none; }
   .main { min-width: 0; display: grid; gap: 8px; align-content: start; }
   h2 { margin: 0; font-size: 19px; font-weight: 400; overflow-wrap: anywhere; }
   .where { margin: -6px 0 0; color: var(--text-faint); font-size: 13px; overflow-wrap: anywhere; }
@@ -346,8 +376,8 @@
   dt { color: var(--text-faint); }
   dd { margin: 0; color: var(--text-dim); }
   @media (max-width: 760px) {
-    .overlay { padding: 0 0 24px; }
-    .info { width: 100%; }
-    .info { grid-template-columns: 1fr; padding: 16px 14px 0; }
+    /* Schmal: die Leiste liegt über dem Video statt es zu verschieben. */
+    .panel-open .stage { right: 0; }
+    .info { padding: 64px 14px 24px; }
   }
 </style>
