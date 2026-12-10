@@ -27,13 +27,18 @@ type Generator struct {
 
 var _ Maker = Generator{}
 
+// buildArgs setzt die Threads als Eingabe-Option (Decoder), als Ausgabe-Option
+// (Encoder) und per -filter_threads (Filtergraph). Das letzte Argument ist
+// immer der Ausgabepfad.
+func (g Generator) buildArgs(args ...string) []string {
+	n := strconv.Itoa(max(g.Threads, 1))
+	full := []string{"-nostdin", "-hide_banner", "-v", "error", "-y", "-filter_threads", n, "-threads", n}
+	full = append(full, args[:len(args)-1]...)
+	return append(full, "-threads", n, args[len(args)-1])
+}
+
 func (g Generator) run(ctx context.Context, args ...string) error {
-	threads := g.Threads
-	if threads < 1 {
-		threads = 1
-	}
-	full := append([]string{"-nostdin", "-hide_banner", "-v", "error", "-y", "-threads", strconv.Itoa(threads)}, args...)
-	cmd := exec.CommandContext(ctx, g.FFmpeg, full...)
+	cmd := exec.CommandContext(ctx, g.FFmpeg, g.buildArgs(args...)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -69,6 +74,11 @@ func sec(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) }
 func (g Generator) Generate(ctx context.Context, src string, info media.Info, outDir string) (err error) {
 	if info.Duration <= 0 {
 		return errors.New("Laufzeit unbekannt, keine Vorschau möglich")
+	}
+	if stale, _ := filepath.Glob(filepath.Join(outDir, ".tmp-*")); len(stale) > 0 {
+		for _, d := range stale {
+			os.RemoveAll(d) // Reste eines abgebrochenen Laufs
+		}
 	}
 	_, statErr := os.Stat(outDir)
 	created := os.IsNotExist(statErr)

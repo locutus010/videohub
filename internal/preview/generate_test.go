@@ -102,8 +102,48 @@ func TestGenerateCorrupt(t *testing.T) {
 	err := Generator{FFmpeg: "ffmpeg", Threads: 1}.Generate(context.Background(), src,
 		media.Info{Duration: 20, Width: 640, Height: 360}, out)
 	assert.Error(t, err)
-	entries, _ := os.ReadDir(out)
+	entries, rerr := os.ReadDir(out)
+	if rerr != nil {
+		assert.True(t, os.IsNotExist(rerr), rerr)
+	}
 	assert.Empty(t, entries)
 	err = Generator{FFmpeg: "ffmpeg"}.Generate(context.Background(), src, media.Info{}, out)
 	assert.Error(t, err)
+}
+
+func TestBuildArgsThreads(t *testing.T) {
+	a := Generator{FFmpeg: "ffmpeg", Threads: 3}.buildArgs("-ss", "1.000", "-i", "in.mp4", "-c:v", "libx264", "out.mp4")
+	idx := func(v string) int {
+		for i, x := range a {
+			if x == v {
+				return i
+			}
+		}
+		return -1
+	}
+	assert.GreaterOrEqual(t, idx("-filter_threads"), 0)
+	assert.Equal(t, "out.mp4", a[len(a)-1])
+	assert.Equal(t, []string{"-threads", "3", "out.mp4"}, a[len(a)-3:], "Threads als Ausgabe-Option")
+	assert.Less(t, idx("-threads"), idx("-i"), "Threads auch als Eingabe-Option")
+	assert.Less(t, idx("-ss"), idx("-i"))
+	assert.Equal(t, "1", Generator{}.buildArgs("x")[idx0(Generator{}.buildArgs("x"), "-threads")+1])
+}
+
+func idx0(a []string, v string) int {
+	for i, x := range a {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestGenerateRemovesStaleTmp(t *testing.T) {
+	dir := t.TempDir()
+	src := media.MakeTestVideo(t, "ffmpeg", dir, "a.mp4", media.TestVideoOpts{Seconds: 4})
+	out := filepath.Join(dir, "o")
+	require.NoError(t, os.MkdirAll(filepath.Join(out, ".tmp-alt"), 0o755))
+	require.NoError(t, Generator{FFmpeg: "ffmpeg"}.Generate(context.Background(), src, probe(t, src), out))
+	_, err := os.Stat(filepath.Join(out, ".tmp-alt"))
+	assert.True(t, os.IsNotExist(err))
 }
