@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -116,6 +117,9 @@ func run(cfg config.Config) error {
 			},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Anfragen hängen am Programm-Kontext: Beim Beenden enden Warte-Schleifen
+		// (z. B. HLS-Segmente) sofort statt bis zum Timeout zu blockieren.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
@@ -129,11 +133,25 @@ func run(cfg config.Config) error {
 	case <-ctx.Done():
 	}
 	log.Println("Beende Videohub …")
-	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	err = srv.Shutdown(shutCtx)
+	err = stopServer(srv, stop, 3*time.Second)
 	<-playerDone
 	player.StopAll() // Sitzungen, die noch laufende Anfragen während des Herunterfahrens angelegt haben
+	return err
+}
+
+// stopServer beendet den HTTP-Server: laufende Anfragen werden abgebrochen,
+// fertige Antworten bekommen bis zu grace Zeit. Danach werden übrige
+// Verbindungen getrennt – etwa Videostreams eines pausierten Players, dessen
+// Browser nicht mehr liest. Das ist beim Beenden gewollt und kein Fehler.
+func stopServer(srv *http.Server, cancelRequests context.CancelFunc, grace time.Duration) error {
+	cancelRequests()
+	shutCtx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	err := srv.Shutdown(shutCtx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		log.Println("Offene Verbindungen (z. B. Videostreams) werden getrennt")
+		err = srv.Close()
+	}
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
