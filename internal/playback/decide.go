@@ -81,6 +81,9 @@ func containerDirect(info media.Info) bool {
 	return false
 }
 
+// remuxable meldet, ob der Videocodec in MPEG-TS-Segmenten im Browser abspielbar ist.
+func remuxable(codec string) bool { return codec == "h264" || codec == "hevc" }
+
 // Decide wählt Abspielart, Encoder und Tonemapping. force ist "", "original" oder "sdr".
 // Die GPU wird nur für 4K-HEVC-Umwandlungen genutzt.
 func Decide(info media.Info, caps Caps, force string, gpu bool) Decision {
@@ -92,7 +95,9 @@ func Decide(info media.Info, caps Caps, force string, gpu bool) Decision {
 	if vOK && aOK && containerDirect(info) && !needTonemap {
 		return Decision{Mode: ModeDirect}
 	}
-	if vOK && !needTonemap {
+	// Umverpackt wird nach MPEG-TS; der TS-Demuxer von hls.js kennt nur H.264 und HEVC.
+	// AV1/VP9 aus anderen Containern werden daher umgewandelt.
+	if vOK && remuxable(info.VideoCodec) && !needTonemap {
 		return Decision{Mode: ModeRemux, CopyAudio: copyAudio}
 	}
 	d := Decision{Mode: ModeTranscode, Encoder: EncoderCPU, Tonemap: needTonemap, CopyAudio: copyAudio}
