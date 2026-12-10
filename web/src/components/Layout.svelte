@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { ApiError, getFolders, logout, type FolderNode, type Status } from '../lib/api';
   import { route, navigate, viewChange } from '../lib/route';
+  import { statusChanges } from '../lib/status';
   import Sidebar from './Sidebar.svelte';
   import Gallery from './Gallery.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -9,8 +10,7 @@
 
   let { onloggedout }: { onloggedout: () => void } = $props();
   let folders = $state<FolderNode[]>([]);
-  let wasScanning = false;
-  let previewsFinished: number | null = null;
+  let lastStatus: Status | null = null;
   let gallery = $state<Gallery>();
 
   let folderError = $state('');
@@ -27,14 +27,14 @@
 
   // Nach einem Scan ändern sich Baum und Liste; fertige Vorschauen ersetzen Platzhalter.
   function onstatus(s: Status) {
-    if (wasScanning && !s.scan.running) {
+    const changed = statusChanges(lastStatus, s);
+    lastStatus = s;
+    if (changed.library) {
       loadFolders();
       gallery?.libraryChanged();
+    } else if (changed.previews) {
+      gallery?.previewsProgressed();
     }
-    wasScanning = s.scan.running;
-    const finished = s.previews.done + s.previews.failed;
-    if (previewsFinished !== null && finished !== previewsFinished) gallery?.previewsProgressed();
-    previewsFinished = finished;
   }
 
   // Wurde das Video aus der Galerie geöffnet, führt Schließen per Verlauf zurück (wie „Zurück“);
