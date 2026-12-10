@@ -228,3 +228,46 @@ func TestLoopRunsOnStartAndTrigger(t *testing.T) {
 		t.Fatal("Loop endet nicht")
 	}
 }
+
+func TestScanMoveAfterEarlierMissing(t *testing.T) {
+	s, root := newScanner(t)
+	p := mk(t, root, "Filme/a.mp4", media.TestVideoOpts{})
+	mk(t, root, "Filme/b.mp4", media.TestVideoOpts{Seconds: 3})
+	run(t, s)
+	before, _, _ := s.DB.VideoByPath("Filme", "a.mp4")
+
+	require.NoError(t, os.Rename(p, filepath.Join(root, "Filme", "versteckt.tmp")))
+	assert.Equal(t, 1, run(t, s).Missing)
+
+	require.NoError(t, os.Rename(filepath.Join(root, "Filme", "versteckt.tmp"), filepath.Join(root, "Filme", "c.mp4")))
+	r := run(t, s)
+	assert.Equal(t, 1, r.Moved)
+	assert.Equal(t, 0, r.Missing, "darf nicht negativ werden")
+	after, ok, _ := s.DB.VideoByPath("Filme", "c.mp4")
+	require.True(t, ok)
+	assert.Equal(t, before.ID, after.ID)
+}
+
+func TestScanUnreadableFileIsNotMatchedAsMove(t *testing.T) {
+	s, root := newScanner(t)
+	p := mk(t, root, "Filme/a.mp4", media.TestVideoOpts{})
+	mk(t, root, "Filme/b.mp4", media.TestVideoOpts{Seconds: 3})
+	run(t, s)
+	require.NoError(t, os.Remove(p))
+	run(t, s) // a.mp4 ist jetzt fehlend
+
+	bad := filepath.Join(root, "Filme", "gesperrt.mp4")
+	require.NoError(t, os.WriteFile(bad, []byte("x"), 0o000))
+	if f, err := os.Open(bad); err == nil {
+		f.Close()
+		t.Skip("Datei trotz Modus 000 lesbar (root?)")
+	}
+	r := run(t, s)
+	assert.Equal(t, 0, r.Moved)
+	assert.Equal(t, 1, r.Added)
+	v, _, _ := s.DB.VideoByPath("Filme", "gesperrt.mp4")
+	assert.Empty(t, v.Fingerprint)
+	assert.NotEmpty(t, v.ProbeError)
+	a, _, _ := s.DB.VideoByPath("Filme", "a.mp4")
+	assert.True(t, a.Missing)
+}

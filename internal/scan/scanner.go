@@ -68,6 +68,7 @@ type newFile struct {
 	root, rel, abs string
 	size           int64
 	mtime          time.Time
+	fp, fpErr      string // Fingerabdruck bzw. Fehlertext
 }
 
 // Run scannt alle Wurzelordner. Zwei Läufe gleichzeitig sind nicht möglich.
@@ -153,7 +154,7 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 				return fmt.Errorf("Datenbank: %w", err)
 			}
 			if !ok {
-				fresh = append(fresh, newFile{root, rel, p, st.Size(), st.ModTime()})
+				fresh = append(fresh, newFile{root: root, rel: rel, abs: p, size: st.Size(), mtime: st.ModTime()})
 				return nil
 			}
 			seen[root][v.ID] = true
@@ -186,6 +187,23 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 		}
 	}
 
+	// Vor dem Markieren: welche passenden Videos waren schon in einem früheren Lauf fehlend?
+	// Sie zählen in diesem Lauf nicht zu den neu fehlenden.
+	alreadyMissing := map[int64]bool{}
+	for i := range fresh {
+		f := &fresh[i]
+		f.fp, f.fpErr = s.fingerprint(f.abs)
+		if f.fpErr != "" {
+			res.Errors++
+			continue
+		}
+		if old, ok, err := s.DB.MissingByFingerprint(f.fp); err != nil {
+			return res, fmt.Errorf("Datenbank: %w", err)
+		} else if ok {
+			alreadyMissing[old.ID] = true
+		}
+	}
+
 	// Phase 2: Verschwundenes als fehlend markieren (außer bei leerem Wurzelordner).
 	marked := 0
 	for _, root := range roots {
@@ -213,9 +231,8 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		fp, ferr := media.Fingerprint(f.abs)
-		if ferr == nil {
-			if old, ok, err := s.DB.MissingByFingerprint(fp); err != nil {
+		if f.fpErr == "" {
+			if old, ok, err := s.DB.MissingByFingerprint(f.fp); err != nil {
 				return res, fmt.Errorf("Datenbank: %w", err)
 			} else if ok {
 				if err := s.DB.MoveVideo(old.ID, f.root, f.rel); err != nil {
@@ -223,23 +240,22 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 				}
 				log.Info("Video verschoben", "von", old.Root+"/"+old.RelPath, "nach", f.root+"/"+f.rel)
 				res.Moved++
-				marked--
+				if !alreadyMissing[old.ID] {
+					marked-- // in diesem Lauf als fehlend markiert und gleich wieder gefunden
+				}
 				continue
 			}
 		}
-		v := &db.Video{Root: f.root, RelPath: f.rel, Size: f.size, MTime: f.mtime, Fingerprint: fp}
-		if ferr != nil {
-			log.Warn("Fingerabdruck fehlgeschlagen", "pfad", f.abs, "fehler", ferr)
-			v.ProbeError = ferr.Error()
-			res.Errors++
+		v := &db.Video{Root: f.root, RelPath: f.rel, Size: f.size, MTime: f.mtime, Fingerprint: f.fp}
+		if f.fpErr != "" {
+			v.ProbeError = f.fpErr
 		} else {
-			info, perr := media.Probe(ctx, s.FFprobe, f.abs)
+			info, perr := s.probe(ctx, f.abs)
 			if ctx.Err() != nil {
 				return res, ctx.Err()
 			}
-			if perr != nil {
-				log.Warn("Probe fehlgeschlagen", "pfad", f.abs, "fehler", perr)
-				v.ProbeError = perr.Error()
+			if perr != "" {
+				v.ProbeError = perr
 				res.Errors++
 			} else {
 				v.Info = info
@@ -256,19 +272,34 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 	return res, nil
 }
 
-// inspect bildet Fingerabdruck und Probe; Fehler kommen als Text zurück.
+// fingerprint bildet den Fingerabdruck; bei Fehler ist er leer und der Text gesetzt.
+func (s *Scanner) fingerprint(p string) (string, string) {
+	fp, err := media.Fingerprint(p)
+	if err != nil {
+		s.logger().Warn("Fingerabdruck fehlgeschlagen", "pfad", p, "fehler", err)
+		return "", err.Error()
+	}
+	return fp, ""
+}
+
+// probe liest die Medieninfos; Fehler kommen als Text zurück.
+func (s *Scanner) probe(ctx context.Context, p string) (media.Info, string) {
+	info, err := media.Probe(ctx, s.FFprobe, p)
+	if err != nil {
+		s.logger().Warn("Probe fehlgeschlagen", "pfad", p, "fehler", err)
+		return media.Info{}, err.Error()
+	}
+	return info, ""
+}
+
+// inspect bildet Fingerabdruck und Probe für eine geänderte Datei.
 func (s *Scanner) inspect(ctx context.Context, p string) (string, media.Info, string) {
-	fp, ferr := media.Fingerprint(p)
-	if ferr != nil {
-		s.logger().Warn("Fingerabdruck fehlgeschlagen", "pfad", p, "fehler", ferr)
-		return "", media.Info{}, ferr.Error()
+	fp, ferr := s.fingerprint(p)
+	if ferr != "" {
+		return "", media.Info{}, ferr
 	}
-	info, perr := media.Probe(ctx, s.FFprobe, p)
-	if perr != nil {
-		s.logger().Warn("Probe fehlgeschlagen", "pfad", p, "fehler", perr)
-		return fp, media.Info{}, perr.Error()
-	}
-	return fp, info, ""
+	info, perr := s.probe(ctx, p)
+	return fp, info, perr
 }
 
 // Loop scannt beim Start, dann alle interval oder auf trigger, bis ctx endet.
