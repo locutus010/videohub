@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { parseRoute, routeToUrl, type RouteState } from './route';
+import { parseRoute, routeToUrl, viewChange, type RouteState } from './route';
 
 test('roundtrip folder route', () => {
   const s: RouteState = {
@@ -43,4 +43,22 @@ test('folder and search: search wins only without folder', () => {
 
 test('malformed percent-encoding falls back to all view', () => {
   expect(parseRoute(new URL('http://x/folder/%E0%A4%A')).view).toEqual({ kind: 'all' });
+});
+
+test('recent view defaults to last watched, newest first', () => {
+  const r = parseRoute(new URL('http://x/recent'));
+  expect(r).toMatchObject({ sort: 'watched', order: 'desc' });
+  expect(routeToUrl(r)).toBe('/recent');
+  const byName = parseRoute(new URL('http://x/recent?sort=name&order=asc'));
+  expect(byName).toMatchObject({ sort: 'name', order: 'asc' });
+  expect(parseRoute(new URL(routeToUrl(byName), 'http://x'))).toEqual(byName);
+});
+
+test('viewChange resets sorting when entering or leaving recent', () => {
+  const all = parseRoute(new URL('http://x/?sort=date&order=desc'));
+  expect(viewChange(all, { kind: 'recent' })).toEqual({ view: { kind: 'recent' }, q: '', video: null, sort: 'watched', order: 'desc' });
+  expect(viewChange(all, { kind: 'favorites' })).toEqual({ view: { kind: 'favorites' }, q: '', video: null });
+  const recent = parseRoute(new URL('http://x/recent'));
+  expect(viewChange(recent, { kind: 'folder', root: 'A', dir: '' }))
+    .toEqual({ view: { kind: 'folder', root: 'A', dir: '' }, q: '', video: null, sort: 'name', order: 'asc' });
 });

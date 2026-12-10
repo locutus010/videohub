@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { FolderNode } from '../lib/api';
-  import { route, navigate, routeToUrl, type View } from '../lib/route';
+  import { route, navigate, routeToUrl, viewChange, type View } from '../lib/route';
   import FolderTree from './FolderTree.svelte';
 
   let { folders, error = '' }: { folders: FolderNode[]; error?: string } = $props();
@@ -14,7 +14,7 @@
   function go(e: MouseEvent, view: View) {
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    navigate({ view, q: '', video: null });
+    navigate(viewChange($route, view));
   }
 </script>
 
@@ -22,7 +22,7 @@
   <ul class="fixed">
     {#each entries as e (e.label)}
       <li>
-        <a href={routeToUrl({ ...$route, view: e.view, q: '', video: null })}
+        <a href={routeToUrl({ ...$route, ...viewChange($route, e.view) })}
           class:current={$route.view.kind === e.view.kind} onclick={(ev) => go(ev, e.view)}>{e.label}</a>
       </li>
     {/each}

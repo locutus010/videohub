@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { ApiError, getFolders, logout, type FolderNode, type Status } from '../lib/api';
-  import { route, navigate } from '../lib/route';
+  import { route, navigate, viewChange } from '../lib/route';
   import Sidebar from './Sidebar.svelte';
   import Gallery from './Gallery.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -53,7 +53,7 @@
 
 <div class="shell">
   <header>
-    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); navigate({ view: { kind: 'all' }, q: '', video: null }); }}>Videohub</a>
+    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); navigate(viewChange($route, { kind: 'all' })); }}>Videohub</a>
     <div class="status"><StatusBadge {onstatus} /></div>
     <button class="out" onclick={doLogout}>Abmelden</button>
   </header>

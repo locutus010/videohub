@@ -206,6 +206,9 @@ func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
 	if q.Offset < 0 {
 		q.Offset = 0
 	}
+	if q.Recent && q.Sort == "" {
+		q.Sort = "watched" // „Zuletzt angesehen“: neueste zuerst
+	}
 	if q.Limit <= 0 {
 		q.Limit = defaultLimit
 	}

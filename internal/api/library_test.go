@@ -193,3 +193,28 @@ func TestStatusAndScanTrigger(t *testing.T) {
 	code, _ = e.do("POST", "/api/scan", "")
 	assert.Equal(t, 202, code)
 }
+
+func TestRecentDefaultsToLastWatchedDesc(t *testing.T) {
+	e := newLibEnv(t)
+	a := e.add(t, "R", "a.mp4")
+	b := e.add(t, "R", "b.mp4")
+	c := e.add(t, "R", "c.mp4")
+	e.add(t, "R", "d.mp4") // nie angesehen
+	require.NoError(t, e.db.SaveProgress(b, 10, 60, time.Unix(1900000000, 0)))
+	require.NoError(t, e.db.SaveProgress(a, 10, 60, time.Unix(1900000100, 0)))
+	require.NoError(t, e.db.SaveProgress(c, 10, 60, time.Unix(1900000200, 0)))
+	ids := func(q string) []int64 {
+		code, body := e.do("GET", "/api/videos"+q, "")
+		require.Equal(t, 200, code)
+		var p struct{ Items []struct{ ID int64 } }
+		require.NoError(t, json.Unmarshal(body, &p))
+		var out []int64
+		for _, it := range p.Items {
+			out = append(out, it.ID)
+		}
+		return out
+	}
+	assert.Equal(t, []int64{c, a, b}, ids("?recent=1"), "ohne Sortierung: zuletzt angesehen zuerst")
+	assert.Equal(t, []int64{a, b, c}, ids("?recent=1&sort=name"), "ausdrückliche Sortierung gilt")
+	assert.Equal(t, []int64{b, a, c}, ids("?recent=1&sort=watched&order=asc"))
+}

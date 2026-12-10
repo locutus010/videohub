@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { FolderNode } from '../lib/api';
-  import { route, navigate, routeToUrl } from '../lib/route';
+  import { route, navigate, routeToUrl, viewChange } from '../lib/route';
   import FolderTree from './FolderTree.svelte';
 
   let { nodes, depth = 0 }: { nodes: FolderNode[]; depth?: number } = $props();
@@ -18,10 +18,10 @@
   function go(e: MouseEvent, n: FolderNode) {
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
-    navigate({ view: { kind: 'folder', root: n.root, dir: n.dir }, q: '', video: null });
+    navigate(viewChange($route, { kind: 'folder', root: n.root, dir: n.dir }));
   }
   const href = (n: FolderNode) =>
-    routeToUrl({ ...$route, view: { kind: 'folder', root: n.root, dir: n.dir }, q: '', video: null });
+    routeToUrl({ ...$route, ...viewChange($route, { kind: 'folder', root: n.root, dir: n.dir }) });
 </script>
 
 <ul role={depth === 0 ? 'tree' : 'group'}>

@@ -12,6 +12,19 @@ export type RouteState = {
 
 const SORTS: Sort[] = ['name', 'date', 'duration', 'rating', 'watched'];
 
+/** Standardsortierung einer Ansicht: „Zuletzt angesehen“ zeigt das neueste zuerst. */
+export function defaultSort(view: View): { sort: Sort; order: 'asc' | 'desc' } {
+  return view.kind === 'recent' ? { sort: 'watched', order: 'desc' } : { sort: 'name', order: 'asc' };
+}
+
+/** Zustandsänderung für einen Ansichtswechsel; beim Betreten oder Verlassen von
+ * „Zuletzt angesehen“ gilt wieder die Standardsortierung der Zielansicht. */
+export function viewChange(current: RouteState, view: View): Partial<RouteState> {
+  const patch: Partial<RouteState> = { view, q: '', video: null };
+  if ((current.view.kind === 'recent') !== (view.kind === 'recent')) Object.assign(patch, defaultSort(view));
+  return patch;
+}
+
 export function parseRoute(url: URL): RouteState {
   const p = url.searchParams;
   let view: View = { kind: 'all' };
@@ -26,6 +39,8 @@ export function parseRoute(url: URL): RouteState {
     if (parts.length > 0) view = { kind: 'folder', root: parts[0], dir: parts.slice(1).join('/') };
   }
   const sort = p.get('sort') as Sort;
+  const order = p.get('order');
+  const def = defaultSort(view);
   const rating = Number(p.get('minRating'));
   const video = Number(p.get('video'));
   return {
@@ -33,8 +48,8 @@ export function parseRoute(url: URL): RouteState {
     q: p.get('q') ?? '',
     tag: p.get('tag') ?? '',
     minRating: Number.isInteger(rating) && rating >= 1 && rating <= 5 ? rating : 0,
-    sort: SORTS.includes(sort) ? sort : 'name',
-    order: p.get('order') === 'desc' ? 'desc' : 'asc',
+    sort: SORTS.includes(sort) ? sort : def.sort,
+    order: order === 'desc' || order === 'asc' ? order : def.order,
     video: p.get('video') !== null && Number.isInteger(video) && video > 0 ? video : null,
   };
 }
@@ -52,8 +67,9 @@ export function routeToUrl(s: RouteState): string {
   if (s.q) p.set('q', s.q);
   if (s.tag) p.set('tag', s.tag);
   if (s.minRating) p.set('minRating', String(s.minRating));
-  if (s.sort !== 'name') p.set('sort', s.sort);
-  if (s.order !== 'asc') p.set('order', s.order);
+  const def = defaultSort(v);
+  if (s.sort !== def.sort) p.set('sort', s.sort);
+  if (s.order !== def.order) p.set('order', s.order);
   if (s.video !== null) p.set('video', String(s.video));
   const qs = p.toString();
   return qs ? `${path}?${qs}` : path;
