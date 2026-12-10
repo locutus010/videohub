@@ -3,7 +3,7 @@
   import { route, navigate, routeToUrl, type View } from '../lib/route';
   import FolderTree from './FolderTree.svelte';
 
-  let { folders }: { folders: FolderNode[] } = $props();
+  let { folders, error = '' }: { folders: FolderNode[]; error?: string } = $props();
 
   const entries: { label: string; view: View }[] = [
     { label: 'Alle', view: { kind: 'all' } },
@@ -28,9 +28,12 @@
     {/each}
   </ul>
   <hr />
+  {#if error}
+    <p class="empty err" role="alert">{error}</p>
+  {/if}
   {#if folders.length}
     <FolderTree nodes={folders} />
-  {:else}
+  {:else if !error}
     <p class="empty">Noch keine Ordner. Lege Videos in einen Unterordner von VH_MEDIA_ROOT.</p>
   {/if}
 </nav>
@@ -42,5 +45,6 @@
   a:hover { background: var(--surface); }
   a.current { background: var(--surface-hi); color: var(--text); }
   hr { border: 0; border-top: 1px solid var(--line); margin: 12px 8px; }
+  .err { color: var(--danger); margin-bottom: 8px; }
   .empty { margin: 0 10px; color: var(--text-faint); font-size: 13px; }
 </style>

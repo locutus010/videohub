@@ -64,3 +64,14 @@ func TestProtectedRouteNeedsSession(t *testing.T) {
 	assert.Equal(t, 204, do(h, "POST", "/api/logout", "", c).Code)
 	assert.Equal(t, 401, do(h, "GET", "/api/folders", "", c).Code)
 }
+
+// Die Oberfläche unter "/" darf nichts unter /api/ verdecken.
+func TestUnknownAPIPathsStayProtectedNotHTML(t *testing.T) {
+	h := newAuthRouter(t)
+	rec := do(h, "GET", "/api/zzz", "", nil)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.NotContains(t, rec.Header().Get("Content-Type"), "text/html")
+	rec = do(h, "GET", "/api", "", nil)
+	assert.NotContains(t, rec.Header().Get("Content-Type"), "text/html")
+	assert.NotContains(t, rec.Body.String(), "<html")
+}

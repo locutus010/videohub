@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { getFolders, logout, type FolderNode, type Status } from '../lib/api';
+  import { ApiError, getFolders, logout, type FolderNode, type Status } from '../lib/api';
   import { route, navigate } from '../lib/route';
   import Sidebar from './Sidebar.svelte';
   import StatusBadge from './StatusBadge.svelte';
@@ -11,8 +11,15 @@
   let wasScanning = false;
   let timer: ReturnType<typeof setTimeout>;
 
+  let folderError = $state('');
   async function loadFolders() {
-    try { folders = await getFolders(); } catch { /* 401 meldet api.ts */ }
+    try {
+      folders = await getFolders();
+      folderError = '';
+    } catch (err) {
+      // 401 meldet api.ts und führt zur Anmeldung.
+      if (!(err instanceof ApiError && err.status === 401)) folderError = 'Ordner konnten nicht geladen werden.';
+    }
   }
   onMount(loadFolders);
 
@@ -51,7 +58,7 @@
     <div class="status"><StatusBadge {onstatus} /></div>
     <button class="out" onclick={doLogout}>Abmelden</button>
   </header>
-  <aside><Sidebar {folders} /></aside>
+  <aside><Sidebar {folders} error={folderError} /></aside>
   <main>
     <h2>{title.join(' / ')}</h2>
     <div class="placeholder">Die Galerie folgt.</div>

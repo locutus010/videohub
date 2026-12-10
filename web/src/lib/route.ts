@@ -19,7 +19,10 @@ export function parseRoute(url: URL): RouteState {
   if (path === '/favorites') view = { kind: 'favorites' };
   else if (path === '/recent') view = { kind: 'recent' };
   else if (path.startsWith('/folder/')) {
-    const parts = path.slice('/folder/'.length).split('/').filter(Boolean).map(decodeURIComponent);
+    let parts: string[] = [];
+    try {
+      parts = path.slice('/folder/'.length).split('/').filter(Boolean).map(decodeURIComponent);
+    } catch { /* ungültige Kodierung: Ansicht „Alle“ */ }
     if (parts.length > 0) view = { kind: 'folder', root: parts[0], dir: parts.slice(1).join('/') };
   }
   const sort = p.get('sort') as Sort;

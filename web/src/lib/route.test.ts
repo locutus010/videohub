@@ -40,3 +40,7 @@ test('folder and search: search wins only without folder', () => {
   const r = parseRoute(new URL('http://x/folder/Filme?q=x'));
   expect(r.view).toEqual({ kind: 'folder', root: 'Filme', dir: '' });
 });
+
+test('malformed percent-encoding falls back to all view', () => {
+  expect(parseRoute(new URL('http://x/folder/%E0%A4%A')).view).toEqual({ kind: 'all' });
+});

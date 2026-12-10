@@ -53,6 +53,7 @@ func NewRouter(deps Deps) http.Handler {
 		registerPlaybackRoutes(protected, deps)
 	}
 	mux.Handle("/api/", deps.Auth.Middleware(protected))
+	mux.Handle("/api", deps.Auth.Middleware(protected)) // sonst leitet ServeMux mit HTML-Text auf /api/ um
 	return mux
 }
 
