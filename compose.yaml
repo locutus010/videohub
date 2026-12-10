@@ -10,14 +10,12 @@ services:
     restart: unless-stopped
 
     ports:
-      # '-' statt ':-': ein leeres VH_PORT= ist ein Tippfehler und soll auffallen.
-      # Der Container lauscht auf VH_PORT (Vorgabe 8080); setzt man VH_PORT um,
-      # muss das Port-Mapping rechts mitgehen, deshalb steht es unten in environment.
-      - "${VH_PORT-8080}:${VH_PORT-8080}"
+      # Links der Port am Host (bei Bedarf ändern, z. B. "8888:8080"), rechts der im
+      # Container – der bleibt 8080.
+      - "8080:8080"
 
     environment:
       TZ: ${TZ-Europe/Berlin}
-      VH_PORT: ${VH_PORT-8080}
       # Leer = Einrichtungsseite beim ersten Aufruf.
       VH_PASSWORD: ${VH_PASSWORD-}
       VH_SCAN_INTERVAL: ${VH_SCAN_INTERVAL-1h}

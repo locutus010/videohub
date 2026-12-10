@@ -55,7 +55,7 @@ Anzeigename. In `compose.yaml` bzw. `compose.release.yaml` steht je Wurzelordner
 
 ```yaml
 volumes:
-  - videohub-data:/data
+  - /srv/videohub/data:/data
   - ${VH_MEDIA_FILME:-/srv/videos/filme}:/media/Filme:ro
   - /srv/videos/serien:/media/Serien:ro
 ```
@@ -66,6 +66,19 @@ stehen: Videohub schreibt dort ohnehin nie, der Schreibschutz macht es zusätzli
 Der Container läuft als Nutzer mit **UID 10001**. Die Videos müssen für ihn lesbar sein (Dateien
 mindestens `o+r`, Verzeichnisse `o+rx`, oder Gruppe/ACL für UID 10001), sonst erscheinen sie mit
 Lesefehler bzw. gar nicht.
+
+Der Datenordner (`/data`, Datenbank und Vorschauen) muss ihm **gehören**, einmalig am Host:
+
+```bash
+mkdir -p /srv/videohub/data
+chown -R 10001:10001 /srv/videohub/data
+```
+
+Fehlt das, bricht der Start mit „Datenordner /data ist nicht beschreibbar“ und genau diesem
+Hinweis ab.
+
+Der Port im Container ist immer 8080. Ist 8080 am Host belegt, nur die linke Seite ändern:
+`"8888:8080"` → erreichbar unter `http://<Host>:8888`.
 
 ## Starten
 
@@ -105,7 +118,7 @@ Alle optional.
 |---|---|
 | `VH_MEDIA_ROOT` | `/media` (jedes direkte Unterverzeichnis ist ein Wurzelordner) |
 | `VH_DATA_DIR` | `/data` |
-| `VH_PORT` | `8080` |
+| `VH_PORT` | `8080` (Port im Container; am Host stattdessen das Port-Mapping ändern) |
 | `VH_PASSWORD` | leer (dann Einrichtungsseite) |
 | `VH_SCAN_INTERVAL` | `1h` |
 | `VH_FFMPEG` / `VH_FFPROBE` | `/usr/lib/jellyfin-ffmpeg/ffmpeg` bzw. `ffprobe`, falls vorhanden, sonst aus `PATH` |

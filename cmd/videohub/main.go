@@ -56,7 +56,10 @@ func healthcheck(port int) int {
 
 func run(cfg config.Config) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
-		return fmt.Errorf("Datenordner %s anlegen: %w", cfg.DataDir, err)
+		return fmt.Errorf("Datenordner %s anlegen: %w – %s", cfg.DataDir, err, chownHint(cfg.DataDir))
+	}
+	if err := checkWritable(cfg.DataDir); err != nil {
+		return err
 	}
 	database, err := db.Open(filepath.Join(cfg.DataDir, "videohub.db"))
 	if err != nil {
@@ -137,6 +140,23 @@ func run(cfg config.Config) error {
 	<-playerDone
 	player.StopAll() // Sitzungen, die noch laufende Anfragen während des Herunterfahrens angelegt haben
 	return err
+}
+
+// checkWritable prüft vor dem Öffnen der Datenbank, ob der Datenordner beschreibbar
+// ist. Sonst meldet SQLite nur „unable to open database file“, ohne Hinweis, was zu tun ist.
+func checkWritable(dir string) error {
+	f, err := os.CreateTemp(dir, ".schreibtest-*")
+	if err != nil {
+		return fmt.Errorf("Datenordner %s ist nicht beschreibbar (%v) – %s", dir, err, chownHint(dir))
+	}
+	name := f.Name()
+	f.Close()
+	return os.Remove(name)
+}
+
+func chownHint(dir string) string {
+	return fmt.Sprintf("Videohub läuft als UID %d; der Ordner muss ihr gehören. Am Host den eingehängten "+
+		"Ordner freigeben, z. B.: chown -R %d:%d <Host-Pfad zu %s>", os.Getuid(), os.Getuid(), os.Getgid(), dir)
 }
 
 // stopServer beendet den HTTP-Server: laufende Anfragen werden abgebrochen,

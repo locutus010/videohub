@@ -1,14 +1,14 @@
 # Videohub aus dem fertigen Image – für den Heimserver, Portainer-Stacks und jeden
 # Host, der nicht selbst baut. Kein Quellcode nötig.
 #
+# Einzustellen sind nur die mit ANPASSEN markierten Stellen. Dann:
+#
+#   mkdir -p /srv/videohub/data && chown -R 10001:10001 /srv/videohub/data
 #   docker compose -f compose.release.yaml up -d
 #   → http://<server>:8080, beim ersten Aufruf das Passwort festlegen.
 #
-# Einzustellen sind nur die mit ANPASSEN markierten Stellen. Alles mit ${…} lässt sich
-# auch über eine .env-Datei neben dieser Datei setzen (z. B. VH_PORT=8090).
-#
 # Voraussetzung für die GPU: NVIDIA-Treiber und NVIDIA Container Toolkit auf dem Host
-# (siehe README). Ohne GPU: den deploy:-Block unten löschen und VH_GPU=off setzen.
+# (siehe README). Ohne GPU: den deploy:-Block unten löschen und VH_GPU: off setzen.
 services:
   videohub:
     # 'latest' wird bei jedem Push auf main neu gebaut. Aktualisieren:
@@ -19,42 +19,43 @@ services:
     restart: unless-stopped
 
     ports:
-      # Links der Port am Host, rechts der im Container. Beide folgen VH_PORT.
-      - "${VH_PORT-8080}:${VH_PORT-8080}"
+      # ANPASSEN (nur falls 8080 am Server belegt ist): links der Port am Server,
+      # rechts der Port im Container – der bleibt immer 8080. Beispiel: "8888:8080".
+      - "8080:8080"
 
     environment:
-      TZ: ${TZ-Europe/Berlin}
-      VH_PORT: ${VH_PORT-8080}
-      # Leer = Einrichtungsseite beim ersten Aufruf. Gesetzt = dieses Passwort gilt
-      # (wird beim Start übernommen). Am besten in die .env schreiben, nicht hierher.
-      VH_PASSWORD: ${VH_PASSWORD-}
+      TZ: Europe/Berlin
+      # Leer = Passwort beim ersten Aufruf im Browser festlegen.
+      # Gesetzt = dieses Passwort gilt (wird bei jedem Start übernommen).
+      VH_PASSWORD: ""
       # Wie oft die Videoordner nach neuen, geänderten oder gelöschten Dateien
-      # durchsucht werden (Go-Dauer: 30m, 1h, 6h …). Ein Klick auf „Einlesen“ geht immer.
-      VH_SCAN_INTERVAL: ${VH_SCAN_INTERVAL-1h}
-      # Parallele Vorschau-Erzeugungen auf der CPU (laufen mit niedriger Priorität und
-      # pausieren, solange auf der CPU ein Video umgewandelt wird).
-      VH_PREVIEW_WORKERS: ${VH_PREVIEW_WORKERS-2}
-      # auto = NVIDIA-GPU nutzen, wenn vorhanden (nur für 4K-HEVC-Wiedergabe);
+      # durchsucht werden (30m, 1h, 6h …). Der Knopf „Einlesen“ geht jederzeit.
+      VH_SCAN_INTERVAL: 1h
+      # Parallele Vorschau-Erzeugungen auf der CPU (niedrige Priorität; pausieren,
+      # solange auf der CPU ein Video für die Wiedergabe umgewandelt wird).
+      VH_PREVIEW_WORKERS: 2
+      # auto = NVIDIA-GPU nutzen, wenn vorhanden (nur für die 4K-HEVC-Wiedergabe),
       # off = immer CPU.
-      VH_GPU: ${VH_GPU-auto}
+      VH_GPU: auto
 
     volumes:
-      # Datenbank, Vorschaubilder und Zwischendateien. Muss beschreibbar sein.
-      # Alternativ ein Host-Ordner, z. B. /srv/videohub/data:/data
-      # (dann muss er UID 10001 gehören: chown -R 10001 /srv/videohub/data).
-      - videohub-data:/data
+      # ANPASSEN: Ordner für Datenbank, Vorschaubilder und Zwischendateien.
+      # Muss dem Container-Nutzer gehören (UID 10001), einmalig am Server:
+      #   chown -R 10001:10001 /srv/videohub/data
+      # Fehlt das, bricht der Start mit „Datenordner /data ist nicht beschreibbar“ ab.
+      # Bei 5000 Videos kommen einige GB an Vorschauen zusammen – am besten auf SSD/NVMe.
+      - /srv/videohub/data:/data
 
       # ANPASSEN: die Videoordner. IMMER mit :ro (nur lesen) einhängen – Videohub
       # schreibt nie in die Videoordner, und :ro stellt das zusätzlich sicher.
-      # Je Wurzelordner eine Zeile: links der Pfad am Host, rechts /media/<Anzeigename>.
-      # Die Dateien müssen für UID 10001 lesbar sein (meist gegeben: chmod -R o+rX).
+      # Je Ordner eine Zeile: links der Pfad am Server, rechts /media/<Anzeigename>.
+      # Die Dateien müssen für UID 10001 lesbar sein (meist gegeben, sonst chmod -R o+rX).
       - /srv/videos/filme:/media/Filme:ro
       # - /srv/videos/serien:/media/Serien:ro
-      # - /mnt/nvme/clips:/media/Clips:ro
 
-    # Gibt dem Container die NVIDIA-GPU (NVDEC/NVENC nur für die 4K-HEVC-Wiedergabe,
-    # nie für Vorschauen). Ohne NVIDIA Container Toolkit startet der Container damit
-    # nicht: Block dann löschen.
+    # Gibt dem Container die NVIDIA-GPU (nur für die 4K-HEVC-Wiedergabe, nie für
+    # Vorschauen). Scheitert der Start mit einem nvidia-Fehler (kein Container
+    # Toolkit): diesen Block löschen und oben VH_GPU: off setzen.
     deploy:
       resources:
         reservations:
@@ -62,6 +63,3 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu, video, compute, utility]
-
-volumes:
-  videohub-data:
