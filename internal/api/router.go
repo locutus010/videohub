@@ -4,17 +4,42 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/locutus010/videohub/internal/auth"
 )
 
 // Deps bündelt die Abhängigkeiten der Handler; spätere Aufgaben ergänzen Felder.
-type Deps struct{}
+type Deps struct {
+	Auth *auth.Service
+}
 
 // NewRouter baut den HTTP-Handler der Anwendung.
 func NewRouter(deps Deps) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	if deps.Auth == nil {
+		return mux
+	}
+	registerAuthRoutes(mux, deps.Auth)
+
+	// Geschützter Bereich: alles unter /api/, das nicht oben öffentlich ist,
+	// verlangt eine Sitzung (auch unbekannte Pfade). Spätere Aufgaben
+	// registrieren ihre Routen hier an `protected`.
+	protected := http.NewServeMux()
+	mux.Handle("/api/", deps.Auth.Middleware(protected))
 	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
 }

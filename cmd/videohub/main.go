@@ -8,12 +8,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/locutus010/videohub/internal/api"
+	"github.com/locutus010/videohub/internal/auth"
 	"github.com/locutus010/videohub/internal/config"
+	"github.com/locutus010/videohub/internal/db"
 )
 
 func main() {
@@ -51,12 +54,21 @@ func run(cfg config.Config) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
 		return fmt.Errorf("Datenordner %s anlegen: %w", cfg.DataDir, err)
 	}
+	database, err := db.Open(filepath.Join(cfg.DataDir, "videohub.db"))
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	authSvc := &auth.Service{DB: database}
+	if err := authSvc.EnsurePassword(cfg.Password); err != nil {
+		return fmt.Errorf("Passwort speichern: %w", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
 	srv := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           api.NewRouter(api.Deps{}),
+		Handler:           api.NewRouter(api.Deps{Auth: authSvc}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
