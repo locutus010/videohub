@@ -188,3 +188,34 @@ func TestGenerateShortVideos(t *testing.T) {
 		})
 	}
 }
+
+func TestGenerateAudioLongerThanVideo(t *testing.T) {
+	for _, c := range []struct{ video, audio float64 }{{1, 3}, {2.9, 3.5}} {
+		t.Run(fmt.Sprintf("%gs_%gs", c.video, c.audio), func(t *testing.T) {
+			dir := t.TempDir()
+			v := media.MakeTestVideo(t, "ffmpeg", dir, "v.mp4", media.TestVideoOpts{Seconds: c.video})
+			a := filepath.Join(dir, "a.m4a")
+			require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+				fmt.Sprintf("sine=frequency=440:d=%g", c.audio), "-c:a", "aac", a).Run())
+			src := filepath.Join(dir, "mix.mp4")
+			require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-y", "-i", v, "-i", a, "-c", "copy", src).Run())
+			info := probe(t, src)
+			require.Greater(t, info.Duration, info.VideoDuration+0.5, "Testdatei muss längere Tonspur haben")
+			out := filepath.Join(dir, "out")
+			require.NoError(t, Generator{FFmpeg: "ffmpeg", Threads: 2}.Generate(context.Background(), src, info, out))
+			h := probe(t, filepath.Join(out, "hover.mp4"))
+			assert.Greater(t, h.Width, 0)
+			vtt, _ := os.ReadFile(filepath.Join(out, "sprite.vtt"))
+			assert.Equal(t, 1, strings.Count(string(vtt), "#xywh="))
+		})
+	}
+}
+
+func TestHoverRetriesEarlierWhenStartBeyondVideo(t *testing.T) {
+	dir := t.TempDir()
+	v := media.MakeTestVideo(t, "ffmpeg", dir, "v.mp4", media.TestVideoOpts{Seconds: 1})
+	// Laufzeit absichtlich zu lang angegeben (veraltete Datenbankzeile ohne VideoDuration).
+	info := probe(t, v)
+	info.Duration, info.VideoDuration = 3, 0
+	require.NoError(t, Generator{FFmpeg: "ffmpeg", Threads: 2}.Generate(context.Background(), v, info, filepath.Join(dir, "o")))
+}

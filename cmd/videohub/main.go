@@ -91,7 +91,7 @@ func run(cfg config.Config) error {
 	scanner := &scan.Scanner{DB: database, MediaRoot: cfg.MediaRoot, FFprobe: cfg.FFprobe}
 	queue := &preview.Queue{
 		DB:        database,
-		Gen:       preview.Generator{FFmpeg: cfg.FFmpeg, Threads: 2, Nice: 10},
+		Gen:       preview.Generator{FFmpeg: cfg.FFmpeg, FFprobe: cfg.FFprobe, Threads: 2, Nice: 10},
 		MediaRoot: cfg.MediaRoot,
 		CacheDir:  cfg.DataDir,
 		Workers:   cfg.PreviewWorkers,

@@ -23,7 +23,10 @@ const (
 
 // Info beschreibt die für Abspielen und Vorschau nötigen Eigenschaften eines Videos.
 type Info struct {
-	Duration                          float64
+	Duration float64
+	// VideoDuration ist die Laufzeit der Videospur (0 = unbekannt). Sie kann kürzer
+	// sein als die Containerlaufzeit, z. B. bei längerer Tonspur.
+	VideoDuration                     float64
 	Width, Height                     int
 	VideoCodec, AudioCodec, Container string
 	Bitrate                           int64
@@ -31,6 +34,15 @@ type Info struct {
 	ColorPrimaries                    string
 	HDR                               HDRKind
 	Interlaced                        bool
+}
+
+// PreviewDuration ist die Laufzeit, bis zu der sich Bilder aus der Videospur holen
+// lassen: die Videolaufzeit, wenn bekannt und kürzer als der Container, sonst Duration.
+func (i Info) PreviewDuration() float64 {
+	if i.VideoDuration > 0 && (i.Duration <= 0 || i.VideoDuration < i.Duration) {
+		return i.VideoDuration
+	}
+	return i.Duration
 }
 
 // Is4K ist wahr ab 3200 Pixel Breite oder 2000 Pixel Höhe.
@@ -88,6 +100,7 @@ func ParseProbe(data []byte, ext string) (Info, error) {
 			}
 			if d, err := strconv.ParseFloat(s.Duration, 64); err == nil {
 				info.Duration = d
+				info.VideoDuration = d
 			}
 		case "audio":
 			if info.AudioCodec == "" {

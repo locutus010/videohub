@@ -22,7 +22,9 @@ type Maker interface {
 
 // Generator erzeugt Vorschauen mit ffmpeg (nur Prozessor, keine Shell).
 type Generator struct {
-	FFmpeg  string
+	FFmpeg string
+	// FFprobe prüft erzeugte Ausschnitte; leer = "ffprobe" neben FFmpeg bzw. im PATH.
+	FFprobe string
 	Threads int
 	// Nice > 0 startet ffmpeg über `nice -n <Nice>` (niedrige Priorität, damit das
 	// Abspielen nicht ausgebremst wird). Weiterhin Argumentliste, keine Shell.
@@ -48,6 +50,16 @@ func (g Generator) command(ctx context.Context, args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, "nice", append([]string{"-n", strconv.Itoa(g.Nice), g.FFmpeg}, full...)...)
 	}
 	return exec.CommandContext(ctx, g.FFmpeg, full...)
+}
+
+func (g Generator) ffprobe() string {
+	if g.FFprobe != "" {
+		return g.FFprobe
+	}
+	if dir := filepath.Dir(g.FFmpeg); dir != "." {
+		return filepath.Join(dir, "ffprobe")
+	}
+	return "ffprobe"
 }
 
 func (g Generator) run(ctx context.Context, args ...string) error {
@@ -88,6 +100,8 @@ func (g Generator) Generate(ctx context.Context, src string, info media.Info, ou
 	if info.Duration <= 0 {
 		return errors.New("Laufzeit unbekannt, keine Vorschau möglich")
 	}
+	// Bilder und Ausschnitte nur aus dem Bereich der Videospur wählen.
+	info.Duration = info.PreviewDuration()
 	if stale, _ := filepath.Glob(filepath.Join(outDir, ".tmp-*")); len(stale) > 0 {
 		for _, d := range stale {
 			os.RemoveAll(d) // Reste eines abgebrochenen Laufs
@@ -137,6 +151,7 @@ func (g Generator) thumb(ctx context.Context, src string, info media.Info, dst s
 func (g Generator) frame(ctx context.Context, src string, info media.Info, t float64, vf, quality, dst string) error {
 	latest := math.Max(0, info.Duration-math.Min(0.5, info.Duration/2))
 	t = math.Max(0, math.Min(t, latest))
+	// Die 0 ist die letzte Rückfalloption: ein ungenaues Bild vom Anfang ist besser als keine Kachel.
 	tries := []float64{t, math.Max(0, t-1), 0}
 	for i, at := range tries {
 		if i > 0 && at >= tries[i-1] {
@@ -156,15 +171,41 @@ func (g Generator) frame(ctx context.Context, src string, info media.Info, t flo
 
 func (g Generator) hover(ctx context.Context, src string, info media.Info, tmp string) error {
 	var list strings.Builder
+	var lastErr error
 	for i, c := range HoverClips(info.Duration) {
 		name := fmt.Sprintf("clip%02d.mp4", i)
-		err := g.run(ctx, "-ss", sec(c.Start), "-i", src, "-t", sec(c.Length), "-an", "-sn",
-			"-vf", chain(info, "scale=320:-2")+",format=yuv420p",
-			"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", filepath.Join(tmp, name))
-		if err != nil {
-			return err
+		dst := filepath.Join(tmp, name)
+		ok := false
+		// Liefert ein Ausschnitt nichts (Start hinter dem Ende der Videospur),
+		// wird er weiter vorn erneut versucht und sonst ausgelassen.
+		for _, start := range []float64{c.Start, math.Max(0, c.Start-1)} {
+			os.Remove(dst)
+			err := g.run(ctx, "-ss", sec(start), "-i", src, "-t", sec(c.Length), "-an", "-sn",
+				"-vf", chain(info, "scale=320:-2")+",format=yuv420p",
+				"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", dst)
+			if err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				lastErr = err
+				continue
+			}
+			// ffmpeg schreibt bei Start hinter dem Ende eine Datei ohne Spur und endet mit Exitcode 0.
+			if _, perr := media.Probe(ctx, g.ffprobe(), dst); perr == nil {
+				ok = true
+				break
+			}
+			lastErr = errors.New("ffmpeg lieferte keinen Ausschnitt")
 		}
-		list.WriteString("file '" + name + "'\n")
+		if ok {
+			list.WriteString("file '" + name + "'\n")
+		}
+	}
+	if list.Len() == 0 {
+		if lastErr == nil {
+			lastErr = errors.New("keine Ausschnitte")
+		}
+		return lastErr
 	}
 	listPath := filepath.Join(tmp, "clips.txt")
 	if err := os.WriteFile(listPath, []byte(list.String()), 0o644); err != nil {

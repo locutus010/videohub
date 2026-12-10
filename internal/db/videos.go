@@ -34,7 +34,7 @@ const videoColumns = `id, root, rel_path, dir, name, size, mtime, fingerprint,
 	duration, width, height, video_codec, audio_codec, container, bitrate,
 	pix_fmt, color_transfer, color_primaries, hdr, interlaced,
 	probe_error, missing, preview_state, preview_error,
-	rating, favorite, position, last_watched, watched`
+	video_duration, rating, favorite, position, last_watched, watched`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -48,7 +48,7 @@ func scanVideo(r rowScanner) (Video, error) {
 		&v.Info.Container, &v.Info.Bitrate, &v.Info.PixFmt, &v.Info.ColorTransfer,
 		&v.Info.ColorPrimaries, &hdr, &v.Info.Interlaced,
 		&v.ProbeError, &v.Missing, &v.PreviewState, &v.PreviewError,
-		&v.Rating, &v.Favorite, &v.Position, &lastWatched, &v.Watched)
+		&v.Info.VideoDuration, &v.Rating, &v.Favorite, &v.Position, &lastWatched, &v.Watched)
 	if err != nil {
 		return Video{}, err
 	}
@@ -133,13 +133,13 @@ func (d *DB) InsertVideo(v *Video) error {
 	res, err := tx.Exec(`INSERT INTO videos (root, rel_path, dir, name, size, mtime, fingerprint,
 		duration, width, height, video_codec, audio_codec, container, bitrate,
 		pix_fmt, color_transfer, color_primaries, hdr, interlaced,
-		probe_error, missing, preview_state, preview_error)
-		VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?)`,
+		probe_error, missing, preview_state, preview_error, video_duration)
+		VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?)`,
 		v.Root, v.RelPath, v.Dir, v.Name, v.Size, v.MTime.UnixNano(), v.Fingerprint,
 		v.Info.Duration, v.Info.Width, v.Info.Height, v.Info.VideoCodec, v.Info.AudioCodec,
 		v.Info.Container, v.Info.Bitrate, v.Info.PixFmt, v.Info.ColorTransfer,
 		v.Info.ColorPrimaries, string(v.Info.HDR), v.Info.Interlaced,
-		v.ProbeError, v.Missing, v.PreviewState, v.PreviewError)
+		v.ProbeError, v.Missing, v.PreviewState, v.PreviewError, v.Info.VideoDuration)
 	if err != nil {
 		return err
 	}
@@ -167,13 +167,13 @@ func (d *DB) UpdateFile(id int64, size int64, mtime time.Time, fp string, info m
 	res, err := d.sql.Exec(`UPDATE videos SET size = ?, mtime = ?, fingerprint = ?,
 		duration = ?, width = ?, height = ?, video_codec = ?, audio_codec = ?, container = ?,
 		bitrate = ?, pix_fmt = ?, color_transfer = ?, color_primaries = ?, hdr = ?, interlaced = ?,
-		probe_error = ?,
+		probe_error = ?, video_duration = ?,
 		preview_state = ?, preview_error = ?
 		WHERE id = ?`,
 		size, mtime.UnixNano(), fp,
 		info.Duration, info.Width, info.Height, info.VideoCodec, info.AudioCodec, info.Container,
 		info.Bitrate, info.PixFmt, info.ColorTransfer, info.ColorPrimaries, string(info.HDR), info.Interlaced,
-		probeErr, state, probeErr, id)
+		probeErr, info.VideoDuration, state, probeErr, id)
 	return affected(res, err)
 }
 
