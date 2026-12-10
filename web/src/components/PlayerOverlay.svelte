@@ -342,7 +342,7 @@
     width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-dim); }
   .close:hover { color: var(--text); border-color: var(--text-faint); }
   .close { z-index: 3; }
-  .details { right: 60px; }
+  .details { right: auto; left: 16px; }
   .details[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); }
   .close svg { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; fill: none; }
   /* Die Bühne füllt das ganze Fenster; das Video wird im eigenen Seitenverhältnis
