@@ -147,12 +147,17 @@ func TestUpdateFileResetsPreview(t *testing.T) {
 	require.NoError(t, d.UpdateFile(v.ID, 77, mt, "fp2", info, "kaputt"))
 	got, _, err := d.VideoByPath("Filme", "a.mkv")
 	require.NoError(t, err)
-	require.Equal(t, "pending", got.PreviewState)
+	require.Equal(t, "failed", got.PreviewState, "Probe-Fehler: Vorschau gilt als fehlgeschlagen")
 	require.Equal(t, int64(77), got.Size)
 	require.Equal(t, "fp2", got.Fingerprint)
 	require.Equal(t, info, got.Info)
 	require.Equal(t, "kaputt", got.ProbeError)
 	require.True(t, got.MTime.Equal(mt))
+	require.NoError(t, d.UpdateFile(v.ID, 78, mt, "fp3", info, ""))
+	got, _, err = d.VideoByPath("Filme", "a.mkv")
+	require.NoError(t, err)
+	require.Equal(t, "pending", got.PreviewState)
+	require.Empty(t, got.PreviewError)
 	require.ErrorIs(t, d.UpdateFile(9999, 1, mt, "x", info, ""), ErrNotFound)
 }
 

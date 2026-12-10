@@ -116,10 +116,15 @@ func (d *DB) MissingByFingerprint(fp string) (Video, bool, error) {
 	return d.findOne("missing = 1 AND fingerprint = ? ORDER BY id", fp)
 }
 
-// InsertVideo legt ein neues Video an und setzt v.ID; die Vorschau beginnt als "pending".
+// InsertVideo legt ein neues Video an und setzt v.ID; die Vorschau beginnt als "pending",
+// bei ProbeError als "failed" (ohne lesbare Videospur gibt es nichts zu rendern).
 func (d *DB) InsertVideo(v *Video) error {
 	v.Dir, v.Name = splitPath(v.RelPath)
 	v.PreviewState = "pending"
+	if v.ProbeError != "" {
+		v.PreviewState = "failed"
+		v.PreviewError = v.ProbeError
+	}
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
@@ -152,17 +157,23 @@ func (d *DB) InsertVideo(v *Video) error {
 	return nil
 }
 
-// UpdateFile übernimmt geänderte Dateidaten und setzt die Vorschau auf "pending" zurück.
+// UpdateFile übernimmt geänderte Dateidaten und setzt die Vorschau auf "pending" zurück
+// (bei probeErr auf "failed").
 func (d *DB) UpdateFile(id int64, size int64, mtime time.Time, fp string, info media.Info, probeErr string) error {
+	state := "pending"
+	if probeErr != "" {
+		state = "failed"
+	}
 	res, err := d.sql.Exec(`UPDATE videos SET size = ?, mtime = ?, fingerprint = ?,
 		duration = ?, width = ?, height = ?, video_codec = ?, audio_codec = ?, container = ?,
 		bitrate = ?, pix_fmt = ?, color_transfer = ?, color_primaries = ?, hdr = ?, interlaced = ?,
-		probe_error = ?, preview_state = 'pending', preview_error = ''
+		probe_error = ?,
+		preview_state = ?, preview_error = ?
 		WHERE id = ?`,
 		size, mtime.UnixNano(), fp,
 		info.Duration, info.Width, info.Height, info.VideoCodec, info.AudioCodec, info.Container,
 		info.Bitrate, info.PixFmt, info.ColorTransfer, info.ColorPrimaries, string(info.HDR), info.Interlaced,
-		probeErr, id)
+		probeErr, state, probeErr, id)
 	return affected(res, err)
 }
 

@@ -1,0 +1,294 @@
+// Package scan liest die Videoordner ein und gleicht sie mit der Datenbank ab.
+// Dateien unter dem Medienordner werden ausschließlich gelesen.
+package scan
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/locutus010/videohub/internal/db"
+	"github.com/locutus010/videohub/internal/media"
+)
+
+var videoExts = map[string]bool{
+	".mp4": true, ".m4v": true, ".mkv": true, ".mpg": true, ".mpeg": true, ".avi": true,
+	".mov": true, ".wmv": true, ".webm": true, ".ts": true, ".m2ts": true, ".vob": true,
+}
+
+// Scanner gleicht MediaRoot mit der Datenbank ab.
+type Scanner struct {
+	DB                 *db.DB
+	MediaRoot, FFprobe string
+	Log                *slog.Logger
+
+	mu       sync.Mutex
+	running  bool
+	lastTime time.Time
+	last     Result
+}
+
+// Result fasst einen Lauf zusammen.
+type Result struct {
+	Added, Updated, Moved, Missing, Errors int
+	SkippedRoots                           []string
+}
+
+// ErrRunning meldet, dass bereits ein Lauf aktiv ist.
+var ErrRunning = errors.New("Scan läuft bereits")
+
+func (s *Scanner) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+func (s *Scanner) LastRun() (time.Time, Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastTime, s.last
+}
+
+func (s *Scanner) logger() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+type newFile struct {
+	root, rel, abs string
+	size           int64
+	mtime          time.Time
+}
+
+// Run scannt alle Wurzelordner. Zwei Läufe gleichzeitig sind nicht möglich.
+func (s *Scanner) Run(ctx context.Context) (Result, error) {
+	s.mu.Lock()
+	if s.running {
+		s.mu.Unlock()
+		return Result{}, ErrRunning
+	}
+	s.running = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.running = false
+		s.mu.Unlock()
+	}()
+
+	res, err := s.run(ctx)
+	if err == nil {
+		s.mu.Lock()
+		s.lastTime, s.last = time.Now(), res
+		s.mu.Unlock()
+	}
+	return res, err
+}
+
+func (s *Scanner) run(ctx context.Context) (Result, error) {
+	var res Result
+	log := s.logger()
+	entries, err := os.ReadDir(s.MediaRoot)
+	if err != nil {
+		return res, fmt.Errorf("Medienordner lesen: %w", err)
+	}
+	var roots []string
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") { // Symlinks zeigen IsDir()==false
+			roots = append(roots, e.Name())
+		}
+	}
+
+	seen := map[string]map[int64]bool{}
+	found := map[string]int{}
+	var fresh []newFile
+
+	// Phase 1: bekannte Dateien abgleichen, neue sammeln.
+	for _, root := range roots {
+		seen[root] = map[int64]bool{}
+		base := filepath.Join(s.MediaRoot, root)
+		err := filepath.WalkDir(base, func(p string, d fs.DirEntry, werr error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if werr != nil {
+				log.Warn("Eintrag nicht lesbar", "pfad", p, "fehler", werr)
+				res.Errors++
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if p == base {
+				return nil
+			}
+			name := d.Name()
+			if strings.HasPrefix(name, ".") {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() || !videoExts[strings.ToLower(filepath.Ext(name))] {
+				return nil
+			}
+			st, err := os.Stat(p) // folgt Dateilinks; Verzeichnislinks werden verworfen
+			if err != nil || !st.Mode().IsRegular() {
+				return nil
+			}
+			rel, _ := filepath.Rel(base, p)
+			rel = filepath.ToSlash(rel)
+			found[root]++
+			v, ok, err := s.DB.VideoByPath(root, rel)
+			if err != nil {
+				return fmt.Errorf("Datenbank: %w", err)
+			}
+			if !ok {
+				fresh = append(fresh, newFile{root, rel, p, st.Size(), st.ModTime()})
+				return nil
+			}
+			seen[root][v.ID] = true
+			changed := v.Size != st.Size() || !v.MTime.Equal(st.ModTime())
+			if changed {
+				fp, info, perr := s.inspect(ctx, p)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if perr != "" {
+					res.Errors++
+				}
+				if err := s.DB.UpdateFile(v.ID, st.Size(), st.ModTime(), fp, info, perr); err != nil {
+					return fmt.Errorf("Datenbank: %w", err)
+				}
+				res.Updated++
+			}
+			if v.Missing { // am alten Pfad wieder aufgetaucht
+				if err := s.DB.MoveVideo(v.ID, root, rel); err != nil {
+					return fmt.Errorf("Datenbank: %w", err)
+				}
+				if !changed {
+					res.Updated++
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return res, err
+		}
+	}
+
+	// Phase 2: Verschwundenes als fehlend markieren (außer bei leerem Wurzelordner).
+	marked := 0
+	for _, root := range roots {
+		if found[root] == 0 {
+			n, err := s.DB.CountByRoot(root)
+			if err != nil {
+				return res, fmt.Errorf("Datenbank: %w", err)
+			}
+			if n > 0 {
+				log.Warn(fmt.Sprintf("Wurzelordner %q ist leer – nicht eingehängt? Videos bleiben erhalten", root), "wurzel", root, "videos", n)
+				res.SkippedRoots = append(res.SkippedRoots, root)
+				continue
+			}
+		}
+		n, err := s.DB.MarkMissingExcept(root, seen[root])
+		if err != nil {
+			return res, fmt.Errorf("Datenbank: %w", err)
+		}
+		marked += n
+	}
+	sort.Strings(res.SkippedRoots)
+
+	// Phase 3: neue Pfade; erst jetzt sind verschobene Videos als fehlend bekannt.
+	for _, f := range fresh {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		fp, ferr := media.Fingerprint(f.abs)
+		if ferr == nil {
+			if old, ok, err := s.DB.MissingByFingerprint(fp); err != nil {
+				return res, fmt.Errorf("Datenbank: %w", err)
+			} else if ok {
+				if err := s.DB.MoveVideo(old.ID, f.root, f.rel); err != nil {
+					return res, fmt.Errorf("Datenbank: %w", err)
+				}
+				log.Info("Video verschoben", "von", old.Root+"/"+old.RelPath, "nach", f.root+"/"+f.rel)
+				res.Moved++
+				marked--
+				continue
+			}
+		}
+		v := &db.Video{Root: f.root, RelPath: f.rel, Size: f.size, MTime: f.mtime, Fingerprint: fp}
+		if ferr != nil {
+			log.Warn("Fingerabdruck fehlgeschlagen", "pfad", f.abs, "fehler", ferr)
+			v.ProbeError = ferr.Error()
+			res.Errors++
+		} else {
+			info, perr := media.Probe(ctx, s.FFprobe, f.abs)
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
+			if perr != nil {
+				log.Warn("Probe fehlgeschlagen", "pfad", f.abs, "fehler", perr)
+				v.ProbeError = perr.Error()
+				res.Errors++
+			} else {
+				v.Info = info
+			}
+		}
+		if err := s.DB.InsertVideo(v); err != nil {
+			return res, fmt.Errorf("Datenbank: %w", err)
+		}
+		res.Added++
+	}
+	res.Missing = marked
+	log.Info("Scan abgeschlossen", "neu", res.Added, "geändert", res.Updated, "verschoben", res.Moved,
+		"fehlend", res.Missing, "fehler", res.Errors, "übersprungen", res.SkippedRoots)
+	return res, nil
+}
+
+// inspect bildet Fingerabdruck und Probe; Fehler kommen als Text zurück.
+func (s *Scanner) inspect(ctx context.Context, p string) (string, media.Info, string) {
+	fp, ferr := media.Fingerprint(p)
+	if ferr != nil {
+		s.logger().Warn("Fingerabdruck fehlgeschlagen", "pfad", p, "fehler", ferr)
+		return "", media.Info{}, ferr.Error()
+	}
+	info, perr := media.Probe(ctx, s.FFprobe, p)
+	if perr != nil {
+		s.logger().Warn("Probe fehlgeschlagen", "pfad", p, "fehler", perr)
+		return fp, media.Info{}, perr.Error()
+	}
+	return fp, info, ""
+}
+
+// Loop scannt beim Start, dann alle interval oder auf trigger, bis ctx endet.
+// Die Läufe erfolgen nacheinander, nie gleichzeitig.
+func Loop(ctx context.Context, s *Scanner, interval time.Duration, trigger <-chan struct{}) {
+	var tick <-chan time.Time
+	if interval > 0 {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		tick = t.C
+	}
+	for {
+		if _, err := s.Run(ctx); err != nil && ctx.Err() == nil {
+			s.logger().Error("Scan fehlgeschlagen", "fehler", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick:
+		case <-trigger:
+		}
+	}
+}
