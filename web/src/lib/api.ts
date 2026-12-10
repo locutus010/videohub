@@ -50,7 +50,9 @@ export async function whenWritesSettled(): Promise<void> {
   await Promise.allSettled([...writes]);
 }
 
-function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
+type RequestOpts = { auth?: boolean; keepalive?: boolean };
+
+function request<T>(method: string, path: string, body?: unknown, opts: RequestOpts = {}): Promise<T> {
   const p = send<T>(method, path, body, opts);
   if (method !== 'GET') {
     writes.add(p);
@@ -60,12 +62,13 @@ function request<T>(method: string, path: string, body?: unknown, opts: { auth?:
   return p;
 }
 
-async function send<T>(method: string, path: string, body: unknown, opts: { auth?: boolean }): Promise<T> {
+async function send<T>(method: string, path: string, body: unknown, opts: RequestOpts): Promise<T> {
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
+    keepalive: opts.keepalive,
   });
   if (res.status === 401 && opts.auth !== false) listeners.forEach((fn) => fn());
   if (!res.ok) {
@@ -108,7 +111,8 @@ export const patchVideo = (id: number, patch: { rating?: number; favorite?: bool
   request<VideoDTO>('PATCH', `/api/videos/${id}`, patch);
 export const putTags = (id: number, tags: string[]) => request<VideoDTO>('PUT', `/api/videos/${id}/tags`, { tags });
 export const saveProgress = (id: number, position: number, duration: number) =>
-  request<void>('POST', `/api/videos/${id}/progress`, { position, duration });
+  // keepalive: die letzte Speicherung beim Schließen des Tabs geht nicht verloren.
+  request<void>('POST', `/api/videos/${id}/progress`, { position, duration }, { keepalive: true });
 export const getTags = () => request<TagCount[]>('GET', '/api/tags');
 export const getStatus = () => request<Status>('GET', '/api/status');
 export const triggerScan = () => request<void>('POST', '/api/scan');

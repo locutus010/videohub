@@ -50,3 +50,14 @@ test('whenWritesSettled waits for running writes, not for reads', async () => {
   await read;
   await whenWritesSettled(); // nichts offen: sofort erledigt
 });
+
+test('saveProgress survives closing the tab (keepalive)', async () => {
+  const f = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal('fetch', f);
+  await saveProgress(3, 12.5, 100);
+  const [url, init] = (f.mock.calls as unknown as [string, RequestInit][])[0];
+  expect(url).toBe('/api/videos/3/progress');
+  expect(init).toMatchObject({ method: 'POST', keepalive: true, body: '{"position":12.5,"duration":100}' });
+  await getVideo(3).catch(() => {});
+  expect((f.mock.calls as unknown as [string, RequestInit][])[1][1].keepalive).toBeFalsy();
+});
