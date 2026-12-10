@@ -44,7 +44,23 @@ export function onUnauthorized(fn: () => void): () => void {
   return () => void listeners.delete(fn);
 }
 
-async function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
+const writes = new Set<Promise<unknown>>();
+/** Wartet, bis alle gerade laufenden Schreibanfragen beendet sind (erfolgreich oder nicht). */
+export async function whenWritesSettled(): Promise<void> {
+  await Promise.allSettled([...writes]);
+}
+
+function request<T>(method: string, path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
+  const p = send<T>(method, path, body, opts);
+  if (method !== 'GET') {
+    writes.add(p);
+    const done = () => void writes.delete(p);
+    p.then(done, done);
+  }
+  return p;
+}
+
+async function send<T>(method: string, path: string, body: unknown, opts: { auth?: boolean }): Promise<T> {
   const res = await fetch(path, {
     method,
     credentials: 'same-origin',

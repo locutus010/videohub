@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { getFolders, listVideos, onUnauthorized, login } from './api';
+import { getFolders, getVideo, listVideos, onUnauthorized, login, patchVideo, saveProgress, whenWritesSettled } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -27,4 +27,26 @@ test('listVideos builds query string', async () => {
   await listVideos({ root: 'Filme', dir: 'a b', q: 'x&y', sort: 'date', order: 'desc', favorite: true, offset: 60 });
   const url = (f.mock.calls as unknown as [string][])[0][0];
   expect(url).toBe('/api/videos?root=Filme&dir=a+b&q=x%26y&favorite=1&sort=date&order=desc&offset=60');
+});
+
+test('whenWritesSettled waits for running writes, not for reads', async () => {
+  const releases: (() => void)[] = [];
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((res) => releases.push(() => res(new Response(null, { status: 204 }))))));
+  const read = getVideo(1).catch(() => {});
+  const write = saveProgress(1, 10, 100);
+  const write2 = patchVideo(1, { rating: 3 }).catch(() => {});
+  let settled = false;
+  const s = whenWritesSettled().then(() => (settled = true));
+  await Promise.resolve();
+  releases[1]();
+  await write;
+  await new Promise((r) => setTimeout(r));
+  expect(settled).toBe(false);
+  releases[2]();
+  await write2;
+  await s;
+  expect(settled).toBe(true);
+  releases[0]();
+  await read;
+  await whenWritesSettled(); // nichts offen: sofort erledigt
 });

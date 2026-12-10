@@ -10,6 +10,8 @@
   let { onloggedout }: { onloggedout: () => void } = $props();
   let folders = $state<FolderNode[]>([]);
   let wasScanning = false;
+  let previewsFinished: number | null = null;
+  let gallery = $state<Gallery>();
 
   let folderError = $state('');
   async function loadFolders() {
@@ -23,10 +25,16 @@
   }
   onMount(loadFolders);
 
-  // Nach einem Scan ändert sich der Baum.
+  // Nach einem Scan ändern sich Baum und Liste; fertige Vorschauen ersetzen Platzhalter.
   function onstatus(s: Status) {
-    if (wasScanning && !s.scan.running) loadFolders();
+    if (wasScanning && !s.scan.running) {
+      loadFolders();
+      gallery?.libraryChanged();
+    }
     wasScanning = s.scan.running;
+    const finished = s.previews.done + s.previews.failed;
+    if (previewsFinished !== null && finished !== previewsFinished) gallery?.previewsProgressed();
+    previewsFinished = finished;
   }
 
   // Wurde das Video aus der Galerie geöffnet, führt Schließen per Verlauf zurück (wie „Zurück“);
@@ -37,6 +45,7 @@
     const v = $route.video;
     if (v !== null && lastVideo === null) openedInApp = true;
     if (v === null) openedInApp = false;
+    if (lastVideo !== null && v !== lastVideo) gallery?.videoClosed(lastVideo);
     lastVideo = v;
   });
   function closeVideo() {
@@ -59,7 +68,7 @@
   </header>
   <aside><Sidebar {folders} error={folderError} /></aside>
   <main>
-    <Gallery />
+    <Gallery bind:this={gallery} />
   </main>
 </div>
 {#if $route.video !== null}

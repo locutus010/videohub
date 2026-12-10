@@ -17,8 +17,13 @@
     { value: 'watched', label: 'Zuletzt gesehen' },
   ];
 
+  /** Lädt die Tag-Liste neu (z. B. nach einer Änderung im Player). */
+  export function reloadTags() {
+    getTags().then((t) => (tags = t)).catch(() => { /* Filter bleibt wie er ist */ });
+  }
+
   onMount(() => {
-    getTags().then((t) => (tags = t)).catch(() => { /* Filter bleibt leer */ });
+    reloadTags();
     return () => clearTimeout(timer);
   });
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { listVideos } from '../lib/api';
+  import { getVideo, listVideos, whenWritesSettled } from '../lib/api';
   import { route, routeToUrl, type RouteState } from '../lib/route';
   import { createGallery, loadScroll, PAGE_SIZE, saveScroll } from '../lib/gallery';
   import { toast } from '../lib/toast';
@@ -9,7 +9,7 @@
 
   // Der Schlüssel ignoriert `video`, damit das Öffnen eines Videos die Liste nicht verwirft.
   const keyOf = (r: RouteState) => routeToUrl({ ...r, video: null });
-  const queryFor = (r: RouteState) => (offset: number) => {
+  const queryFor = (r: RouteState) => (offset: number, limit = PAGE_SIZE) => {
     const v = r.view;
     return listVideos({
       root: v.kind === 'folder' ? v.root : undefined,
@@ -17,11 +17,37 @@
       favorite: v.kind === 'favorites',
       recent: v.kind === 'recent',
       q: r.q, tag: r.tag, minRating: r.minRating, sort: r.sort, order: r.order,
-      offset, limit: PAGE_SIZE,
+      offset, limit,
     });
   };
 
   const gallery = createGallery(queryFor($route));
+  let toolbar = $state<Toolbar>();
+
+  /** Der Bestand hat sich geändert (Scan beendet): geladene Einträge still neu laden. */
+  export function libraryChanged() {
+    gallery.refresh();
+  }
+
+  /** Weitere Vorschauen sind fertig: wartende Karten aktualisieren. */
+  export function previewsProgressed() {
+    gallery.refreshPending();
+  }
+
+  /** Der Player für `id` wurde geschlossen: Bewertung, Favorit, Fortschritt und Tags übernehmen. */
+  export async function videoClosed(id: number) {
+    await tick(); // der Player speichert beim Abbauen
+    await whenWritesSettled();
+    toolbar?.reloadTags();
+    // In „Zuletzt angesehen“ ändert sich die Reihenfolge, sonst genügt die eine Karte.
+    if ($route.view.kind === 'recent') {
+      gallery.refresh();
+      return;
+    }
+    try {
+      gallery.patch(await getVideo(id));
+    } catch { /* Karte bleibt wie sie ist */ }
+  }
   let currentKey = keyOf($route);
   let root = $state<HTMLElement>();
   let sentinel = $state<HTMLElement>();
@@ -115,7 +141,7 @@
 
 <section bind:this={root}>
   <h2>{title}</h2>
-  <Toolbar total={currentLoaded || g.total ? g.total : null} />
+  <Toolbar bind:this={toolbar} total={currentLoaded || g.total ? g.total : null} />
   {#if g.error}
     <p class="msg err" role="alert">
       {g.error} <button type="button" onclick={() => gallery.loadMore()}>Erneut versuchen</button>
