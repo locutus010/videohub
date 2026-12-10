@@ -44,3 +44,8 @@ export function createRecovery(maxAttempts = 3): Recovery {
 
 /** Während eines (Neu-)Ladens gilt die Zielposition, nicht die Zeit des halb geladenen Streams. */
 export const resumePosition = (pendingSeek: number | null, currentTime: number): number => pendingSeek ?? currentTime;
+
+/** Startposition beim Öffnen: die gespeicherte Position – auch bei gesehenen Videos, denn ab 90 % setzt der Server sie auf 0. */
+export function startPosition(v: { position: number; watched: boolean }): number {
+  return v.position > 0 ? v.position : 0;
+}

@@ -7,7 +7,7 @@
   import { detectCaps } from '../lib/caps';
   import { createProgressSaver } from '../lib/progress';
   import { optimisticField } from '../lib/optimistic';
-  import { createRecovery, resumePosition } from '../lib/recovery';
+  import { createRecovery, resumePosition, startPosition } from '../lib/recovery';
   import { showToast } from '../lib/toast';
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
@@ -68,7 +68,7 @@
       await tick(); // Player-Elemente rendern
       saver.bind(sample, v.position);
       wantsPlaying = true; // Öffnen heißt abspielen – auch wenn die erste Quelle gleich ausfällt
-      await load(v.position > 0 && !v.watched ? v.position : 0, true);
+      await load(startPosition(v), true);
     } catch {
       if (!closed) loadError = 'Das Video kann nicht abgespielt werden.';
     }

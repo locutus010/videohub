@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { createRecovery, resumePosition } from './recovery';
+import { createRecovery, resumePosition, startPosition } from './recovery';
 
 test('a failure starts one attempt; failures while the request runs are ignored', () => {
   const r = createRecovery();
@@ -47,4 +47,12 @@ test('resume position prefers a pending seek target', () => {
   expect(resumePosition(null, 12.5)).toBe(12.5);
   expect(resumePosition(40, 0)).toBe(40);
   expect(resumePosition(0, 7)).toBe(0);
+});
+
+test('startPosition resumes saved progress, also for watched videos', () => {
+  expect(startPosition({ position: 0, watched: false })).toBe(0);
+  expect(startPosition({ position: 42, watched: false })).toBe(42);
+  // Beim erneuten Ansehen gespeicherte Position (ab 90 % setzt der Server sie auf 0).
+  expect(startPosition({ position: 42, watched: true })).toBe(42);
+  expect(startPosition({ position: 0, watched: true })).toBe(0);
 });
