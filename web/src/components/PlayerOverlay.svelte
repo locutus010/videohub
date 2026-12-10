@@ -7,6 +7,7 @@
   import { detectCaps } from '../lib/caps';
   import { createProgressSaver } from '../lib/progress';
   import { optimisticField } from '../lib/optimistic';
+  import { createRecovery, resumePosition } from '../lib/recovery';
   import { showToast } from '../lib/toast';
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
@@ -37,7 +38,7 @@
   let pendingSeek: number | null = null; // Position, an der nach dem Laden fortgesetzt wird
   let resumePlaying = false;
   let wantsPlaying = false; // letzte Absicht des Nutzers (play/pause)
-  let recoveries = 0;
+  const recovery = createRecovery();
   const opener = document.activeElement as HTMLElement | null;
 
   const saver = createProgressSaver(({ position, duration }) => saveProgress(id, position, duration));
@@ -46,7 +47,7 @@
   function sample() {
     if (!media) return null;
     const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : (video?.duration ?? 0);
-    return { position: pendingSeek ?? media.currentTime, duration };
+    return { position: resumePosition(pendingSeek, media.currentTime), duration };
   }
 
   const failed = () => showToast('Änderung konnte nicht gespeichert werden.');
@@ -66,6 +67,7 @@
       tags = v.tags ?? [];
       await tick(); // Player-Elemente rendern
       saver.bind(sample, v.position);
+      wantsPlaying = true; // Öffnen heißt abspielen – auch wenn die erste Quelle gleich ausfällt
       await load(v.position > 0 && !v.watched ? v.position : 0, true);
     } catch {
       if (!closed) loadError = 'Das Video kann nicht abgespielt werden.';
@@ -99,26 +101,31 @@
     if (pendingSeek !== null) media.currentTime = pendingSeek;
     pendingSeek = null;
     switching = false;
-    recovering = false;
     if (resumePlaying) media.play().catch(() => { /* Autoplay blockiert: Nutzer startet selbst */ });
     resumePlaying = false;
   }
 
   // Die HLS-Sitzung endet nach 60 s ohne Anfrage (z. B. lange Pause). Dann liefert der Server 404:
-  // neu anfordern (gleiches `force`) und an derselben Stelle weitermachen.
-  let recovering = false;
-  function recover() {
-    if (!media || closed || recovering) return;
-    if (recoveries >= 3) {
-      loadError = 'Wiedergabe fehlgeschlagen.';
-      return;
+  // neu anfordern (gleiches `force`) und an derselben Stelle weitermachen. Fällt auch die neue
+  // Quelle aus, zählt das als Fehlversuch; nach drei Versuchen wird der Fehler angezeigt.
+  function sourceFailed() {
+    if (!media || closed) return;
+    switch (recovery.fail()) {
+      case 'ignore':
+        return;
+      case 'give-up':
+        switching = false;
+        loadError = 'Wiedergabe fehlgeschlagen.';
+        return;
+      case 'retry':
+        load(resumePosition(pendingSeek, media.currentTime), wantsPlaying).then(
+          () => recovery.requested(),
+          () => {
+            recovery.requested();
+            sourceFailed();
+          },
+        );
     }
-    recovering = true;
-    recoveries++;
-    load(pendingSeek ?? media.currentTime, wantsPlaying).catch(() => {
-      recovering = false;
-      loadError = 'Wiedergabe fehlgeschlagen.';
-    });
   }
 
   type HlsErrorData = { type: string; fatal: boolean; url?: string; frag?: { url?: string }; response?: { code: number } };
@@ -127,27 +134,31 @@
   // hls.js wiederholt 404 bei Segmenten mit wachsender Wartezeit, bevor es aufgibt; eine verlorene
   // Sitzung kommt aber nicht wieder. Daher sofort beim ersten 404 der aktuellen Sitzung neu anfordern.
   function onloadstart() {
-    const engine = media?.engine as unknown as HlsLike | null | undefined;
-    if (!engine || hooked.has(engine)) return;
+    const engine = media?.engine as unknown as Partial<HlsLike> | null | undefined;
+    if (!engine || typeof engine.on !== 'function' || hooked.has(engine)) return;
     hooked.add(engine);
     engine.on('hlsError', (_e, data) => {
       const url = data.url ?? data.frag?.url ?? '';
-      if (data.type === 'networkError' && data.response?.code === 404 && session && url.includes(`/api/hls/${session}/`)) recover();
+      if (data.type === 'networkError' && data.response?.code === 404 && session && url.includes(`/api/hls/${session}/`)) sourceFailed();
     });
   }
 
   function onerror() {
-    if (!media || closed || !resp || recovering) return;
-    if (resp.mode !== 'direct' && media.error?.code === MediaError.MEDIA_ERR_NETWORK) recover();
-    else loadError = 'Wiedergabe fehlgeschlagen.';
+    if (!media || closed || !resp) return;
+    if (resp.mode !== 'direct' && media.error?.code === MediaError.MEDIA_ERR_NETWORK) {
+      sourceFailed();
+      return;
+    }
+    switching = false;
+    loadError = 'Wiedergabe fehlgeschlagen.';
   }
+
+  // Daten an der aktuellen Position sind da: die Quelle funktioniert wieder.
+  const oncanplay = () => recovery.recovered();
 
   function onplay() {
     wantsPlaying = true;
     saver.playing();
-  }
-  function onplaying() {
-    recoveries = 0;
   }
   function onpause() {
     wantsPlaying = false;
@@ -159,7 +170,7 @@
     force = f;
     switching = true;
     try {
-      await load(media.currentTime, !media.paused);
+      await load(resumePosition(pendingSeek, media.currentTime), !media.paused);
     } catch {
       switching = false;
       showToast('Umschalten nicht möglich.');
@@ -260,7 +271,7 @@
         <video-player>
           <video-skin bind:this={skin} class="skin">
             <hlsjs-video bind:this={media} playsinline preload="auto"
-              onloadstart={onloadstart} onloadedmetadata={onloadedmetadata} onerror={onerror} onplay={onplay} onplaying={onplaying} onpause={onpause}>
+              onloadstart={onloadstart} onloadedmetadata={onloadedmetadata} onerror={onerror} oncanplay={oncanplay} onplay={onplay} onpause={onpause}>
               <track kind="metadata" label="thumbnails" src={`/api/videos/${id}/sprite.vtt`} default />
             </hlsjs-video>
           </video-skin>
