@@ -6,11 +6,20 @@ import (
 	"net/http"
 
 	"github.com/locutus010/videohub/internal/auth"
+	"github.com/locutus010/videohub/internal/db"
+	"github.com/locutus010/videohub/internal/scan"
 )
 
 // Deps bündelt die Abhängigkeiten der Handler; spätere Aufgaben ergänzen Felder.
 type Deps struct {
-	Auth *auth.Service
+	Auth        *auth.Service
+	DB          *db.DB
+	Scanner     *scan.Scanner
+	ScanTrigger chan<- struct{}
+
+	// Optional; spätere Aufgaben (Vorschau, GPU) setzen sie. nil = 0 bzw. false.
+	PreviewStats func() PreviewStats
+	GPU          func() bool
 }
 
 // NewRouter baut den HTTP-Handler der Anwendung.
@@ -28,6 +37,9 @@ func NewRouter(deps Deps) http.Handler {
 	// verlangt eine Sitzung (auch unbekannte Pfade). Spätere Aufgaben
 	// registrieren ihre Routen hier an `protected`.
 	protected := http.NewServeMux()
+	if deps.DB != nil {
+		registerLibraryRoutes(protected, deps)
+	}
 	mux.Handle("/api/", deps.Auth.Middleware(protected))
 	return mux
 }

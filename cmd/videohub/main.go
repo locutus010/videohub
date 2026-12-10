@@ -17,6 +17,7 @@ import (
 	"github.com/locutus010/videohub/internal/auth"
 	"github.com/locutus010/videohub/internal/config"
 	"github.com/locutus010/videohub/internal/db"
+	"github.com/locutus010/videohub/internal/scan"
 )
 
 func main() {
@@ -66,9 +67,13 @@ func run(cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	scanner := &scan.Scanner{DB: database, MediaRoot: cfg.MediaRoot, FFprobe: cfg.FFprobe}
+	scanTrigger := make(chan struct{}, 1)
+	go scan.Loop(ctx, scanner, cfg.ScanInterval, scanTrigger)
+
 	srv := &http.Server{
 		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           api.NewRouter(api.Deps{Auth: authSvc}),
+		Handler:           api.NewRouter(api.Deps{Auth: authSvc, DB: database, Scanner: scanner, ScanTrigger: scanTrigger}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)
