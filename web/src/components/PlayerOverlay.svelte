@@ -256,6 +256,9 @@
     if (resp) rows.push(['Abspielart', MODES[resp.mode] + (resp.tonemap ? ', HDR → SDR' : '')]);
     return rows;
   });
+
+  // Seitenverhältnis des Videos, damit es das Fenster maximal ausfüllt.
+  const aspect = $derived(video && video.width > 0 && video.height > 0 ? video.width / video.height : 16 / 9);
 </script>
 
 <svelte:window {onkeydown} />
@@ -265,7 +268,7 @@
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
   </button>
 
-  <div class="stage">
+  <div class="stage" style:--ar={aspect}>
     {#if video}
       <media-i18n lang="de">
         <video-player>
@@ -312,15 +315,17 @@
 <style>
   .overlay:focus { outline: none; }
   .overlay { position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #050608;
-    padding: 56px 28px 32px; animation: in 0.16s ease-out; }
+    padding: 0 0 32px; animation: in 0.16s ease-out; }
   @keyframes in { from { opacity: 0; } }
   .close { position: fixed; top: 12px; right: 16px; z-index: 1; display: grid; place-items: center;
     width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-dim); }
   .close:hover { color: var(--text); border-color: var(--text-faint); }
   .close svg { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; fill: none; }
-  .stage, .info { width: min(100%, 1280px, calc((100vh - 220px) * 16 / 9)); min-width: min(100%, 560px); margin: 0 auto; }
-  .stage { position: relative; }
-  .skin { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000;
+  /* Die Bühne füllt das ganze Fenster; das Video wird im eigenen Seitenverhältnis
+     so groß wie möglich skaliert. Die Infos liegen darunter (scrollen). */
+  .stage { position: relative; height: 100vh; height: 100dvh; display: grid; place-items: center; background: #000; }
+  .info { width: min(100% - 56px, 1280px); margin: 0 auto; }
+  .skin { display: block; width: min(100%, calc(100dvh * var(--ar))); aspect-ratio: var(--ar); max-height: 100dvh; background: #000;
     --media-accent-color: var(--accent); --media-accent-text-color: var(--accent-ink);
     --media-border-radius: var(--radius); --media-font-family: var(--font); --media-focus-ring-color: var(--accent); }
   .placeholder { border-radius: var(--radius); }
@@ -341,8 +346,8 @@
   dt { color: var(--text-faint); }
   dd { margin: 0; color: var(--text-dim); }
   @media (max-width: 760px) {
-    .overlay { padding: 56px 0 24px; }
-    .stage, .info { width: 100%; min-width: 0; }
+    .overlay { padding: 0 0 24px; }
+    .info { width: 100%; }
     .info { grid-template-columns: 1fr; padding: 16px 14px 0; }
   }
 </style>

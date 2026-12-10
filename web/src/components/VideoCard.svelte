@@ -5,6 +5,7 @@
   import { hover } from '../lib/hover';
   import { showToast } from '../lib/toast';
   import { optimisticField } from '../lib/optimistic';
+  import { qualityLabel } from '../lib/quality';
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
 
@@ -18,6 +19,7 @@
 
   const ready = $derived(video.previewState === 'done');
   const progress = $derived(video.position > 0 && video.duration > 0 ? Math.min(100, (video.position / video.duration) * 100) : 0);
+  const quality = $derived(qualityLabel(video.width, video.height));
   const where = $derived([video.root, video.dir].filter(Boolean).join(' / '));
 
   function fmt(sec: number): string {
@@ -61,7 +63,12 @@
       {#if video.is4k}<span class="mark">4K</span>{/if}
       {#if video.hdr}<span class="mark">HDR</span>{/if}
     </span>
-    {#if video.duration > 0}<span class="dur">{fmt(video.duration)}</span>{/if}
+    {#if quality || video.duration > 0}
+      <span class="br">
+        {#if quality}<span class="q">{quality}</span>{/if}
+        {#if video.duration > 0}<span class="dur">{fmt(video.duration)}</span>{/if}
+      </span>
+    {/if}
     {#if progress > 0}<span class="bar" style:width={progress + '%'} class:done={video.watched}></span>{/if}
   </button>
   <div class="meta">
@@ -86,10 +93,12 @@
     font-size: 12px; color: var(--text-faint); }
   .ph.failed { color: var(--warn); }
   .marks { position: absolute; left: 6px; top: 6px; display: flex; gap: 4px; }
-  .mark, .dur { font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 5px; border-radius: 3px;
+  .mark, .dur, .q { font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 5px; border-radius: 3px;
     background: rgb(12 14 17 / 0.78); color: var(--text); font-variant-numeric: tabular-nums; }
   .mark { color: var(--accent); }
-  .dur { position: absolute; right: 6px; bottom: 8px; font-weight: 500; }
+  .br { position: absolute; right: 6px; bottom: 8px; display: flex; gap: 4px; }
+  .dur, .q { font-weight: 500; }
+  .q { color: var(--text-dim); }
   .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--accent); }
   .bar.done { background: var(--text-faint); }
   .meta { padding: 8px 2px 0; }
