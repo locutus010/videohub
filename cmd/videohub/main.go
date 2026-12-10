@@ -69,10 +69,17 @@ func run(cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	gpuOK, gpuReason := playback.DetectGPU(ctx, cfg.FFmpeg, cfg.GPU)
+	if gpuOK {
+		log.Println("GPU-Beschleunigung für 4K-HEVC aktiv (NVIDIA NVENC/CUDA)")
+	} else {
+		log.Printf("GPU-Beschleunigung nicht verfügbar: %s; 4K-HEVC wird auf dem Prozessor umgewandelt", gpuReason)
+	}
+
 	player := &playback.Manager{
 		FFmpeg: cfg.FFmpeg, FFprobe: cfg.FFprobe,
 		TmpDir:      filepath.Join(cfg.DataDir, "transcode"),
-		GPU:         false, // Task 12: GPU-Erkennung
+		GPU:         gpuOK,
 		IdleTimeout: 60 * time.Second,
 	}
 	if err := player.Prepare(); err != nil {
@@ -99,7 +106,7 @@ func run(cfg config.Config) error {
 		Addr: ":" + strconv.Itoa(cfg.Port),
 		Handler: api.NewRouter(api.Deps{
 			Auth: authSvc, DB: database, Scanner: scanner, ScanTrigger: scanTrigger, CacheDir: cfg.DataDir,
-			MediaRoot: cfg.MediaRoot, Playback: player,
+			MediaRoot: cfg.MediaRoot, Playback: player, GPU: func() bool { return gpuOK },
 			PreviewStats: func() api.PreviewStats {
 				p, d, f, err := database.PreviewCounts()
 				if err != nil {
