@@ -1,0 +1,240 @@
+package db
+
+import (
+	"database/sql"
+	"errors"
+	"path"
+	"time"
+
+	"github.com/locutus010/videohub/internal/media"
+)
+
+// Video ist ein Eintrag der Bibliothek samt Nutzerdaten.
+type Video struct {
+	ID            int64
+	Root, RelPath string // RelPath mit '/' getrennt, relativ zum Wurzelordner
+	Dir, Name     string // Dir = Elternpfad von RelPath ("" im Wurzelordner)
+	Size          int64
+	MTime         time.Time
+	Fingerprint   string
+	Info          media.Info
+	ProbeError    string
+	Missing       bool
+	PreviewState  string // "pending" | "done" | "failed"
+	PreviewError  string
+	Rating        int
+	Favorite      bool
+	Position      float64
+	LastWatched   *time.Time
+	Watched       bool
+	Tags          []string
+}
+
+const videoColumns = `id, root, rel_path, dir, name, size, mtime, fingerprint,
+	duration, width, height, video_codec, audio_codec, container, bitrate,
+	pix_fmt, color_transfer, color_primaries, hdr, interlaced,
+	probe_error, missing, preview_state, preview_error,
+	rating, favorite, position, last_watched, watched`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanVideo(r rowScanner) (Video, error) {
+	var v Video
+	var mtime int64
+	var hdr string
+	var lastWatched sql.NullInt64
+	err := r.Scan(&v.ID, &v.Root, &v.RelPath, &v.Dir, &v.Name, &v.Size, &mtime, &v.Fingerprint,
+		&v.Info.Duration, &v.Info.Width, &v.Info.Height, &v.Info.VideoCodec, &v.Info.AudioCodec,
+		&v.Info.Container, &v.Info.Bitrate, &v.Info.PixFmt, &v.Info.ColorTransfer,
+		&v.Info.ColorPrimaries, &hdr, &v.Info.Interlaced,
+		&v.ProbeError, &v.Missing, &v.PreviewState, &v.PreviewError,
+		&v.Rating, &v.Favorite, &v.Position, &lastWatched, &v.Watched)
+	if err != nil {
+		return Video{}, err
+	}
+	v.MTime = time.Unix(0, mtime)
+	v.Info.HDR = media.HDRKind(hdr)
+	if lastWatched.Valid {
+		t := time.Unix(lastWatched.Int64, 0)
+		v.LastWatched = &t
+	}
+	return v, nil
+}
+
+// loadTags füllt v.Tags (alphabetisch, ohne Beachtung der Groß-/Kleinschreibung).
+func (d *DB) loadTags(v *Video) error {
+	rows, err := d.sql.Query(`SELECT t.name FROM video_tags vt JOIN tags t ON t.id = vt.tag_id
+		WHERE vt.video_id = ? ORDER BY t.name`, v.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	v.Tags = nil
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		v.Tags = append(v.Tags, name)
+	}
+	return rows.Err()
+}
+
+func (d *DB) findOne(where string, args ...any) (Video, bool, error) {
+	v, err := scanVideo(d.sql.QueryRow("SELECT "+videoColumns+" FROM videos WHERE "+where+" LIMIT 1", args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Video{}, false, nil
+	}
+	if err != nil {
+		return Video{}, false, err
+	}
+	if err := d.loadTags(&v); err != nil {
+		return Video{}, false, err
+	}
+	return v, true, nil
+}
+
+// splitPath leitet Dir und Name aus einem '/'-getrennten Pfad ab.
+func splitPath(rel string) (dir, name string) {
+	dir = path.Dir(rel)
+	if dir == "." {
+		dir = ""
+	}
+	return dir, path.Base(rel)
+}
+
+// VideoByPath findet ein Video über Wurzelordner und relativen Pfad.
+func (d *DB) VideoByPath(root, rel string) (Video, bool, error) {
+	return d.findOne("root = ? AND rel_path = ?", root, rel)
+}
+
+// MissingByFingerprint findet ein als fehlend markiertes Video mit gleichem Fingerabdruck.
+func (d *DB) MissingByFingerprint(fp string) (Video, bool, error) {
+	return d.findOne("missing = 1 AND fingerprint = ? ORDER BY id", fp)
+}
+
+// InsertVideo legt ein neues Video an und setzt v.ID; die Vorschau beginnt als "pending".
+func (d *DB) InsertVideo(v *Video) error {
+	v.Dir, v.Name = splitPath(v.RelPath)
+	v.PreviewState = "pending"
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO videos (root, rel_path, dir, name, size, mtime, fingerprint,
+		duration, width, height, video_codec, audio_codec, container, bitrate,
+		pix_fmt, color_transfer, color_primaries, hdr, interlaced,
+		probe_error, missing, preview_state, preview_error)
+		VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?)`,
+		v.Root, v.RelPath, v.Dir, v.Name, v.Size, v.MTime.UnixNano(), v.Fingerprint,
+		v.Info.Duration, v.Info.Width, v.Info.Height, v.Info.VideoCodec, v.Info.AudioCodec,
+		v.Info.Container, v.Info.Bitrate, v.Info.PixFmt, v.Info.ColorTransfer,
+		v.Info.ColorPrimaries, string(v.Info.HDR), v.Info.Interlaced,
+		v.ProbeError, v.Missing, v.PreviewState, v.PreviewError)
+	if err != nil {
+		return err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if err := reindex(tx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	v.ID = id
+	return nil
+}
+
+// UpdateFile übernimmt geänderte Dateidaten und setzt die Vorschau auf "pending" zurück.
+func (d *DB) UpdateFile(id int64, size int64, mtime time.Time, fp string, info media.Info, probeErr string) error {
+	res, err := d.sql.Exec(`UPDATE videos SET size = ?, mtime = ?, fingerprint = ?,
+		duration = ?, width = ?, height = ?, video_codec = ?, audio_codec = ?, container = ?,
+		bitrate = ?, pix_fmt = ?, color_transfer = ?, color_primaries = ?, hdr = ?, interlaced = ?,
+		probe_error = ?, preview_state = 'pending', preview_error = ''
+		WHERE id = ?`,
+		size, mtime.UnixNano(), fp,
+		info.Duration, info.Width, info.Height, info.VideoCodec, info.AudioCodec, info.Container,
+		info.Bitrate, info.PixFmt, info.ColorTransfer, info.ColorPrimaries, string(info.HDR), info.Interlaced,
+		probeErr, id)
+	return affected(res, err)
+}
+
+// MoveVideo setzt einen neuen Pfad, hebt "fehlend" auf und behält alle Nutzerdaten.
+func (d *DB) MoveVideo(id int64, root, rel string) error {
+	dir, name := splitPath(rel)
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE videos SET root = ?, rel_path = ?, dir = ?, name = ?, missing = 0
+		WHERE id = ?`, root, rel, dir, name, id)
+	if err := affected(res, err); err != nil {
+		return err
+	}
+	if err := reindex(tx, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MarkMissingExcept markiert alle Videos des Wurzelordners als fehlend, deren ID nicht
+// in seen steht, und liefert die Zahl der neu markierten.
+func (d *DB) MarkMissingExcept(root string, seen map[int64]bool) (int, error) {
+	tx, err := d.sql.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query("SELECT id FROM videos WHERE root = ? AND missing = 0", root)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		if !seen[id] {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec("UPDATE videos SET missing = 1 WHERE id = ?", id); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), tx.Commit()
+}
+
+// CountByRoot zählt die nicht fehlenden Videos eines Wurzelordners.
+func (d *DB) CountByRoot(root string) (int, error) {
+	var n int
+	err := d.sql.QueryRow("SELECT COUNT(*) FROM videos WHERE root = ? AND missing = 0", root).Scan(&n)
+	return n, err
+}
+
+// affected wandelt "keine Zeile betroffen" in ErrNotFound um.
+func affected(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
