@@ -29,6 +29,9 @@ type Scanner struct {
 	DB                 *db.DB
 	MediaRoot, FFprobe string
 	Log                *slog.Logger
+	// OnDone wird von Loop nach jedem Scanlauf aufgerufen (auch bei Fehler), z. B. um die
+	// Vorschau-Warteschlange zu wecken. Optional.
+	OnDone func()
 
 	mu       sync.Mutex
 	running  bool
@@ -314,6 +317,9 @@ func Loop(ctx context.Context, s *Scanner, interval time.Duration, trigger <-cha
 	for {
 		if _, err := s.Run(ctx); err != nil && ctx.Err() == nil {
 			s.logger().Error("Scan fehlgeschlagen", "fehler", err)
+		}
+		if s.OnDone != nil {
+			s.OnDone()
 		}
 		select {
 		case <-ctx.Done():

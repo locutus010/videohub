@@ -16,6 +16,7 @@ type Deps struct {
 	DB          *db.DB
 	Scanner     *scan.Scanner
 	ScanTrigger chan<- struct{}
+	CacheDir    string // Wurzel der Vorschaudateien (VH_DATA_DIR)
 
 	// Optional; spätere Aufgaben (Vorschau, GPU) setzen sie. nil = 0 bzw. false.
 	PreviewStats func() PreviewStats
@@ -39,6 +40,7 @@ func NewRouter(deps Deps) http.Handler {
 	protected := http.NewServeMux()
 	if deps.DB != nil {
 		registerLibraryRoutes(protected, deps)
+		registerPreviewRoutes(protected, deps)
 	}
 	mux.Handle("/api/", deps.Auth.Middleware(protected))
 	return mux

@@ -252,3 +252,60 @@ func affected(res sql.Result, err error) error {
 	}
 	return nil
 }
+
+// NextPendingPreviews liefert bis zu limit nicht fehlende Videos mit ausstehender Vorschau,
+// aufsteigend nach ID, ohne die IDs in exclude (gerade in Arbeit).
+func (d *DB) NextPendingPreviews(limit int, exclude map[int64]bool) ([]Video, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	// Die Ausschlussliste ist klein (höchstens Zahl der Worker); Überschuss wird mitgeholt.
+	rows, err := d.sql.Query("SELECT "+videoColumns+` FROM videos
+		WHERE preview_state = 'pending' AND missing = 0 ORDER BY id LIMIT ?`, limit+len(exclude))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Video
+	for rows.Next() {
+		v, err := scanVideo(rows)
+		if err != nil {
+			return nil, err
+		}
+		if !exclude[v.ID] && len(out) < limit {
+			out = append(out, v)
+		}
+	}
+	return out, rows.Err()
+}
+
+// SetPreviewState setzt Zustand ("pending" | "done" | "failed") und Fehlertext der Vorschau.
+func (d *DB) SetPreviewState(id int64, state, errMsg string) error {
+	res, err := d.sql.Exec("UPDATE videos SET preview_state = ?, preview_error = ? WHERE id = ?", state, errMsg, id)
+	return affected(res, err)
+}
+
+// PreviewCounts zählt die nicht fehlenden Videos je Vorschau-Zustand.
+func (d *DB) PreviewCounts() (pending, done, failed int, err error) {
+	rows, err := d.sql.Query(`SELECT preview_state, COUNT(*) FROM videos WHERE missing = 0 GROUP BY preview_state`)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var n int
+		if err := rows.Scan(&state, &n); err != nil {
+			return 0, 0, 0, err
+		}
+		switch state {
+		case "pending":
+			pending = n
+		case "done":
+			done = n
+		case "failed":
+			failed = n
+		}
+	}
+	return pending, done, failed, rows.Err()
+}

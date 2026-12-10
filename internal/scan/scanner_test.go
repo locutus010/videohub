@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -270,4 +271,18 @@ func TestScanUnreadableFileIsNotMatchedAsMove(t *testing.T) {
 	assert.NotEmpty(t, v.ProbeError)
 	a, _, _ := s.DB.VideoByPath("Filme", "a.mp4")
 	assert.True(t, a.Missing)
+}
+
+func TestLoopCallsOnDoneAfterEachRun(t *testing.T) {
+	s, root := newScanner(t)
+	mk(t, root, "a/a.mp4", media.TestVideoOpts{})
+	var n atomic.Int32
+	s.OnDone = func() { n.Add(1) }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	trigger := make(chan struct{}, 1)
+	go Loop(ctx, s, time.Hour, trigger)
+	require.Eventually(t, func() bool { return n.Load() == 1 }, 10*time.Second, 20*time.Millisecond)
+	trigger <- struct{}{}
+	require.Eventually(t, func() bool { return n.Load() == 2 }, 10*time.Second, 20*time.Millisecond)
 }

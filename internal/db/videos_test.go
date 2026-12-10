@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/locutus010/videohub/internal/media"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -283,4 +284,52 @@ func TestMissingByFingerprintEmpty(t *testing.T) {
 	_, ok, err := d.MissingByFingerprint("")
 	require.NoError(t, err)
 	require.False(t, ok)
+}
+
+func TestNextPendingPreviews(t *testing.T) {
+	d := openTest(t)
+	var ids []int64
+	for _, n := range []string{"a", "b", "c", "d"} {
+		v := &Video{Root: "r", RelPath: n + ".mp4", Fingerprint: n, MTime: time.Unix(1, 0)}
+		require.NoError(t, d.InsertVideo(v))
+		ids = append(ids, v.ID)
+	}
+	_, err := d.MarkMissingExcept("r", map[int64]bool{ids[0]: true, ids[2]: true, ids[3]: true})
+	require.NoError(t, err) // b fehlt
+	require.NoError(t, d.SetPreviewState(ids[3], "done", ""))
+
+	got, err := d.NextPendingPreviews(10, nil)
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, []int64{ids[0], ids[2]}, []int64{got[0].ID, got[1].ID})
+
+	got, err = d.NextPendingPreviews(1, map[int64]bool{ids[0]: true})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, ids[2], got[0].ID)
+
+	got, err = d.NextPendingPreviews(1, map[int64]bool{ids[0]: true, ids[2]: true})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestSetPreviewStateAndCounts(t *testing.T) {
+	d := openTest(t)
+	var ids []int64
+	for _, n := range []string{"a", "b", "c", "d"} {
+		v := &Video{Root: "r", RelPath: n + ".mp4", Fingerprint: n, MTime: time.Unix(1, 0)}
+		require.NoError(t, d.InsertVideo(v))
+		ids = append(ids, v.ID)
+	}
+	require.NoError(t, d.SetPreviewState(ids[0], "done", ""))
+	require.NoError(t, d.SetPreviewState(ids[1], "failed", "kaputt"))
+	_, err := d.MarkMissingExcept("r", map[int64]bool{ids[0]: true, ids[1]: true, ids[2]: true})
+	require.NoError(t, err) // d fehlt und zählt nicht
+	p, dn, f, err := d.PreviewCounts()
+	require.NoError(t, err)
+	assert.Equal(t, []int{1, 1, 1}, []int{p, dn, f})
+	v, err := d.GetVideo(ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, "kaputt", v.PreviewError)
+	assert.ErrorIs(t, d.SetPreviewState(9999, "done", ""), ErrNotFound)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/locutus010/videohub/internal/auth"
 	"github.com/locutus010/videohub/internal/config"
 	"github.com/locutus010/videohub/internal/db"
+	"github.com/locutus010/videohub/internal/preview"
 	"github.com/locutus010/videohub/internal/scan"
 )
 
@@ -68,12 +69,31 @@ func run(cfg config.Config) error {
 	defer stop()
 
 	scanner := &scan.Scanner{DB: database, MediaRoot: cfg.MediaRoot, FFprobe: cfg.FFprobe}
+	queue := &preview.Queue{
+		DB:        database,
+		Gen:       preview.Generator{FFmpeg: cfg.FFmpeg, Threads: 2, Nice: 10},
+		MediaRoot: cfg.MediaRoot,
+		CacheDir:  cfg.DataDir,
+		Workers:   cfg.PreviewWorkers,
+		Busy:      func() bool { return false }, // Task 11: Manager.CPUBusy
+	}
+	scanner.OnDone = queue.Wake
+	go queue.Run(ctx)
 	scanTrigger := make(chan struct{}, 1)
 	go scan.Loop(ctx, scanner, cfg.ScanInterval, scanTrigger)
 
 	srv := &http.Server{
-		Addr:              ":" + strconv.Itoa(cfg.Port),
-		Handler:           api.NewRouter(api.Deps{Auth: authSvc, DB: database, Scanner: scanner, ScanTrigger: scanTrigger}),
+		Addr: ":" + strconv.Itoa(cfg.Port),
+		Handler: api.NewRouter(api.Deps{
+			Auth: authSvc, DB: database, Scanner: scanner, ScanTrigger: scanTrigger, CacheDir: cfg.DataDir,
+			PreviewStats: func() api.PreviewStats {
+				p, d, f, err := database.PreviewCounts()
+				if err != nil {
+					log.Printf("Vorschau-Zähler lesen fehlgeschlagen: %v", err)
+				}
+				return api.PreviewStats{Pending: p, Done: d, Failed: f}
+			},
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	errc := make(chan error, 1)

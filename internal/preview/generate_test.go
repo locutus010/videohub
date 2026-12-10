@@ -147,3 +147,22 @@ func TestGenerateRemovesStaleTmp(t *testing.T) {
 	_, err := os.Stat(filepath.Join(out, ".tmp-alt"))
 	assert.True(t, os.IsNotExist(err))
 }
+
+func TestCommandNice(t *testing.T) {
+	c := Generator{FFmpeg: "/x/ffmpeg", Threads: 1, Nice: 10}.command(context.Background(), "-i", "a b.mp4", "out.mp4")
+	assert.Equal(t, []string{"nice", "-n", "10", "/x/ffmpeg"}, c.Args[:4])
+	assert.Equal(t, "out.mp4", c.Args[len(c.Args)-1])
+	c = Generator{FFmpeg: "/x/ffmpeg"}.command(context.Background(), "out.mp4")
+	assert.Equal(t, "/x/ffmpeg", c.Args[0])
+}
+
+func TestGenerateWithNice(t *testing.T) {
+	if _, err := exec.LookPath("nice"); err != nil {
+		t.Skip("nice fehlt")
+	}
+	dir := t.TempDir()
+	src := media.MakeTestVideo(t, "ffmpeg", dir, "a.mp4", media.TestVideoOpts{Seconds: 4})
+	out := filepath.Join(dir, "o")
+	require.NoError(t, Generator{FFmpeg: "ffmpeg", Nice: 10}.Generate(context.Background(), src, probe(t, src), out))
+	assert.FileExists(t, filepath.Join(out, "thumb.jpg"))
+}

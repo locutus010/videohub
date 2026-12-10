@@ -23,6 +23,9 @@ type Maker interface {
 type Generator struct {
 	FFmpeg  string
 	Threads int
+	// Nice > 0 startet ffmpeg über `nice -n <Nice>` (niedrige Priorität, damit das
+	// Abspielen nicht ausgebremst wird). Weiterhin Argumentliste, keine Shell.
+	Nice int
 }
 
 var _ Maker = Generator{}
@@ -37,8 +40,17 @@ func (g Generator) buildArgs(args ...string) []string {
 	return append(full, "-threads", n, args[len(args)-1])
 }
 
+// command baut den ffmpeg-Aufruf, bei Nice > 0 mit `nice -n` davor.
+func (g Generator) command(ctx context.Context, args ...string) *exec.Cmd {
+	full := g.buildArgs(args...)
+	if g.Nice > 0 {
+		return exec.CommandContext(ctx, "nice", append([]string{"-n", strconv.Itoa(g.Nice), g.FFmpeg}, full...)...)
+	}
+	return exec.CommandContext(ctx, g.FFmpeg, full...)
+}
+
 func (g Generator) run(ctx context.Context, args ...string) error {
-	cmd := exec.CommandContext(ctx, g.FFmpeg, g.buildArgs(args...)...)
+	cmd := g.command(ctx, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
