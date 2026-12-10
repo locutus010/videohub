@@ -81,8 +81,9 @@ Aus dem veröffentlichten Image: `compose.release.yaml` verwenden
 ### Portainer
 
 Stacks, Web editor: Inhalt von `compose.release.yaml` einfügen, Host-Pfade der Videoordner
-anpassen, Umgebungsvariablen (siehe unten) im Stack setzen, Deploy. Das Image trägt eine feste
-Versionsnummer; zum Aktualisieren die Marke hochsetzen und den Stack neu ausrollen. Die GPU-
+anpassen, Umgebungsvariablen (siehe unten) im Stack setzen, Deploy. Das Image `:latest` wird bei
+jedem Push auf `main` automatisch neu gebaut; zum Aktualisieren im Stack „Re-pull image“ und neu
+ausrollen. Wer nur bewusst aktualisieren will, trägt eine feste Release-Marke ein. Die GPU-
 Reservierung (`deploy.resources.reservations.devices`) setzt das Container Toolkit voraus; ohne
 Toolkit den `deploy:`-Block entfernen (siehe oben).
 

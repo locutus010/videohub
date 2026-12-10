@@ -61,9 +61,10 @@ Conventional Commits mit deutschem Betreff (`feat:`, `fix:`, `test:`, `chore:`, 
 
 ## Veröffentlichung
 
-Das GitHub-Repo `locutus010/videohub` soll **nur dieses Unterverzeichnis** enthalten (Dateien auf
-oberster Ebene). Nachschieben über einen frischen Subtree-Split, nicht per gewöhnlichem `git push`
-(wie bei `email-backuparchive`); das Repo legt der Nutzer selbst an:
+Das GitHub-Repo `locutus010/videohub` ist **öffentlich** und enthält **nur dieses
+Unterverzeichnis** (Dateien auf oberster Ebene). Nachschieben über einen frischen Subtree-Split,
+nicht per gewöhnlichem `git push` (wie bei `email-backuparchive`). Vor jedem Push prüfen, dass
+nichts Privates enthalten ist (Mailadressen, Zugangsdaten, Server-Adressen, eigene Mediendateien).
 
 ```bash
 cd /home/locutus010/claude
@@ -72,6 +73,6 @@ git subtree split --prefix=videohub -b export-github
 git push git@github.com:locutus010/videohub.git export-github:main
 ```
 
-Eine Release (`gh release create vX.Y.Z`) baut daraus per `.github/workflows/release.yml` das Image
-`ghcr.io/locutus010/videohub` (nur `linux/amd64`). Danach die Version in `compose.release.yaml`
-nachziehen.
+Jeder Push auf `main` baut per `.github/workflows/image.yml` automatisch das Image
+`ghcr.io/locutus010/videohub:latest` (nur `linux/amd64`). Eine Release (`gh release create vX.Y.Z`)
+erzeugt zusätzlich feste Versionsmarken (`X.Y.Z`, `X.Y`).

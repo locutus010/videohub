@@ -1,11 +1,13 @@
 # Baut das Container-Image und legt es in der GitHub Container Registry ab.
 #
-# Ausgelöst durch eine veröffentlichte Release, nicht durch jeden Push: ein Image, das
-# niemand angefordert hat, will auch niemand aufräumen. 'workflow_dispatch' bleibt für
-# den Handbetrieb, wenn ein Build nachgeholt werden muss.
-name: Release
+# Jeder Push auf 'main' baut automatisch ein neues Image ('latest' + Commit-Marke).
+# Eine veröffentlichte Release ('vX.Y.Z') bekommt zusätzlich feste Versionsmarken.
+# 'workflow_dispatch' bleibt für den Handbetrieb.
+name: Image
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -50,19 +52,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Die Marken kommen aus dem Release-Tag: 'v0.1.0' wird zu '0.1.0', '0.1' und
-      # 'latest'. Bei 'workflow_dispatch' gibt es kein Tag; dann greift 'type=sha' und
-      # 'latest' bleibt unangetastet, damit ein Handlauf keine Release überschreibt.
+      # Push auf main: 'latest' und 'sha-<commit>'. Release 'v0.1.0': zusätzlich
+      # '0.1.0' und '0.1'. Handlauf: nur 'sha-<commit>'.
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha
           flavor: |
-            latest=${{ github.event_name == 'release' }}
+            latest=false
 
       - uses: docker/build-push-action@v6
         with:
