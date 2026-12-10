@@ -18,5 +18,9 @@
     "typescript": "^5.9.3",
     "vite": "^8.4.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@videojs/hlsjs-video": "^10.8.0",
+    "@videojs/html": "^10.8.0"
   }
 }

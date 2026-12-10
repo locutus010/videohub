@@ -1,0 +1,337 @@
+<script lang="ts">
+  import { onDestroy, onMount, tick } from 'svelte';
+  import {
+    getVideo, patchVideo, play, putTags, saveProgress, stopPlay,
+    type PlayResponse, type VideoDTO,
+  } from '../lib/api';
+  import { detectCaps } from '../lib/caps';
+  import { createProgressSaver } from '../lib/progress';
+  import { optimisticField } from '../lib/optimistic';
+  import { showToast } from '../lib/toast';
+  import Stars from './Stars.svelte';
+  import FavoriteButton from './FavoriteButton.svelte';
+  import TagEditor from './TagEditor.svelte';
+
+  type Force = 'original' | 'sdr';
+  // <hlsjs-video> verhält sich wie ein <video> und hat zusätzlich `source`.
+  type MediaEl = HTMLElementTagNameMap['hlsjs-video'];
+
+  let { id, onclose }: { id: number; onclose: () => void } = $props();
+
+  let video = $state<VideoDTO | null>(null);
+  let resp = $state<PlayResponse | null>(null);
+  let force = $state<Force | undefined>(undefined);
+  let loadError = $state('');
+  let switching = $state(false);
+  let media = $state<MediaEl>();
+  let skin = $state<HTMLElement>();
+  let dialog = $state<HTMLElement>();
+
+  let rating = $state(0);
+  let favorite = $state(false);
+  let tags = $state<string[]>([]);
+
+  let session = '';
+  let closed = false;
+  let loadSeq = 0;
+  let pendingSeek: number | null = null; // Position, an der nach dem Laden fortgesetzt wird
+  let resumePlaying = false;
+  let wantsPlaying = false; // letzte Absicht des Nutzers (play/pause)
+  let recoveries = 0;
+  const opener = document.activeElement as HTMLElement | null;
+
+  const saver = createProgressSaver(({ position, duration }) => saveProgress(id, position, duration));
+
+  // Während eines (Neu-)Ladens gilt die Zielposition, nicht die 0 des neuen Streams.
+  function sample() {
+    if (!media) return null;
+    const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : (video?.duration ?? 0);
+    return { position: pendingSeek ?? media.currentTime, duration };
+  }
+
+  const failed = () => showToast('Änderung konnte nicht gespeichert werden.');
+  const setRating = optimisticField(() => rating, (v) => (rating = v), (v) => patchVideo(id, { rating: v }), failed);
+  const setFavorite = optimisticField(() => favorite, (v) => (favorite = v), (v) => patchVideo(id, { favorite: v }), failed);
+  const setTags = optimisticField(() => tags, (v) => (tags = v), (v) => putTags(id, v), failed);
+
+  onMount(async () => {
+    // Fokus auf die Ebene selbst (nicht auf „Schließen“), damit die Leertaste pausiert statt schließt.
+    dialog?.focus();
+    try {
+      const [v] = await Promise.all([getVideo(id), import('../lib/player')]);
+      if (closed) return;
+      video = v;
+      rating = v.rating;
+      favorite = v.favorite;
+      tags = v.tags ?? [];
+      await tick(); // Player-Elemente rendern
+      saver.bind(sample, v.position);
+      await load(v.position > 0 && !v.watched ? v.position : 0, true);
+    } catch {
+      if (!closed) loadError = 'Das Video kann nicht abgespielt werden.';
+    }
+  });
+
+  /** Fordert (erneut) eine Abspielquelle an und setzt bei `at` fort. */
+  async function load(at: number, autoplay: boolean) {
+    const seq = ++loadSeq;
+    const r = await play(id, detectCaps(), force);
+    if (closed || seq !== loadSeq) {
+      if (closed && r.session) stopPlay(r.session).catch(() => {});
+      return;
+    }
+    session = r.session;
+    resp = r;
+    loadError = '';
+    if (!media) return;
+    pendingSeek = at > 0 ? at : null;
+    resumePlaying = autoplay;
+    // Direkt: Datei; sonst HLS über hls.js. `type` wählt nur den Weg, die Datei-URL hat keine Endung.
+    // `startPosition` lässt hls.js gleich beim Ziel laden statt erst Segment 0 anzufordern
+    // (bei einer Umwandlung spart das einen ffmpeg-Start).
+    media.source = r.mode === 'direct'
+      ? { src: r.url, type: 'video/mp4' }
+      : { src: r.url, type: 'application/vnd.apple.mpegurl', engine: { hlsJs: { startPosition: at > 0 ? at : -1 } } };
+  }
+
+  function onloadedmetadata() {
+    if (!media) return;
+    if (pendingSeek !== null) media.currentTime = pendingSeek;
+    pendingSeek = null;
+    switching = false;
+    recovering = false;
+    if (resumePlaying) media.play().catch(() => { /* Autoplay blockiert: Nutzer startet selbst */ });
+    resumePlaying = false;
+  }
+
+  // Die HLS-Sitzung endet nach 60 s ohne Anfrage (z. B. lange Pause). Dann liefert der Server 404:
+  // neu anfordern (gleiches `force`) und an derselben Stelle weitermachen.
+  let recovering = false;
+  function recover() {
+    if (!media || closed || recovering) return;
+    if (recoveries >= 3) {
+      loadError = 'Wiedergabe fehlgeschlagen.';
+      return;
+    }
+    recovering = true;
+    recoveries++;
+    load(pendingSeek ?? media.currentTime, wantsPlaying).catch(() => {
+      recovering = false;
+      loadError = 'Wiedergabe fehlgeschlagen.';
+    });
+  }
+
+  type HlsErrorData = { type: string; fatal: boolean; url?: string; frag?: { url?: string }; response?: { code: number } };
+  type HlsLike = { on(event: string, fn: (event: string, data: HlsErrorData) => void): void };
+  const hooked = new WeakSet<object>();
+  // hls.js wiederholt 404 bei Segmenten mit wachsender Wartezeit, bevor es aufgibt; eine verlorene
+  // Sitzung kommt aber nicht wieder. Daher sofort beim ersten 404 der aktuellen Sitzung neu anfordern.
+  function onloadstart() {
+    const engine = media?.engine as unknown as HlsLike | null | undefined;
+    if (!engine || hooked.has(engine)) return;
+    hooked.add(engine);
+    engine.on('hlsError', (_e, data) => {
+      const url = data.url ?? data.frag?.url ?? '';
+      if (data.type === 'networkError' && data.response?.code === 404 && session && url.includes(`/api/hls/${session}/`)) recover();
+    });
+  }
+
+  function onerror() {
+    if (!media || closed || !resp || recovering) return;
+    if (resp.mode !== 'direct' && media.error?.code === MediaError.MEDIA_ERR_NETWORK) recover();
+    else loadError = 'Wiedergabe fehlgeschlagen.';
+  }
+
+  function onplay() {
+    wantsPlaying = true;
+    saver.playing();
+  }
+  function onplaying() {
+    recoveries = 0;
+  }
+  function onpause() {
+    wantsPlaying = false;
+    saver.paused();
+  }
+
+  async function switchForce(f: Force) {
+    if (!media || f === currentForce) return;
+    force = f;
+    switching = true;
+    try {
+      await load(media.currentTime, !media.paused);
+    } catch {
+      switching = false;
+      showToast('Umschalten nicht möglich.');
+    }
+  }
+  const currentForce = $derived<Force>(force ?? (resp?.tonemap ? 'sdr' : 'original'));
+
+  onDestroy(() => {
+    closed = true;
+    saver.close();
+    if (session) stopPlay(session).catch(() => {});
+    if (media) {
+      media.pause();
+      media.source = null;
+    }
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  });
+
+  function isTyping(t: EventTarget | null): boolean {
+    return t instanceof HTMLElement && !!t.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
+  }
+
+  function onkeydown(e: KeyboardEvent) {
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onclose();
+      return;
+    }
+    // Im Player selbst gelten die gleichen Tasten der Skin.
+    const t = e.target as Node | null;
+    if (!media || (t && skin?.contains(t))) return;
+    switch (e.key) {
+      case ' ':
+        if (t instanceof HTMLButtonElement) return; // Leertaste löst den Knopf aus
+        if (media.paused) media.play().catch(() => {});
+        else media.pause();
+        break;
+      case 'ArrowLeft':
+        media.currentTime = Math.max(0, media.currentTime - 10);
+        break;
+      case 'ArrowRight':
+        media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 10);
+        break;
+      case 'ArrowUp':
+        media.volume = Math.min(1, media.volume + 0.1);
+        media.muted = false;
+        break;
+      case 'ArrowDown':
+        media.volume = Math.max(0, media.volume - 0.1);
+        break;
+      case 'f':
+      case 'F':
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else skin?.requestFullscreen().catch(() => {});
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+  }
+
+  const where = $derived(video ? [video.root, video.dir].filter(Boolean).join(' / ') : '');
+  const MODES = { direct: 'Direkt', remux: 'Umverpackt (Remux)', transcode: 'Umgewandelt' } as const;
+
+  function size(bytes: number): string {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let n = bytes, i = 0;
+    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+    return `${n.toLocaleString('de-DE', { maximumFractionDigits: i >= 3 ? 2 : 1 })} ${units[i]}`;
+  }
+  const details = $derived.by(() => {
+    if (!video) return [];
+    const v = video;
+    const rows: [string, string][] = [
+      ['Auflösung', v.width && v.height ? `${v.width} × ${v.height}` : '–'],
+      ['Video', v.videoCodec || '–'],
+      ['Audio', v.audioCodec || '–'],
+      ['Container', v.container || '–'],
+      ['HDR', v.hdr ? v.hdr.toUpperCase() : 'Nein'],
+      ['Größe', size(v.size)],
+    ];
+    if (resp) rows.push(['Abspielart', MODES[resp.mode] + (resp.tonemap ? ', HDR → SDR' : '')]);
+    return rows;
+  });
+</script>
+
+<svelte:window {onkeydown} />
+
+<div bind:this={dialog} class="overlay" tabindex="-1" role="dialog" aria-modal="true" aria-label={video?.name ?? 'Video'}>
+  <button type="button" class="close" onclick={onclose} aria-label="Schließen (Esc)">
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+  </button>
+
+  <div class="stage">
+    {#if video}
+      <media-i18n lang="de">
+        <video-player>
+          <video-skin bind:this={skin} class="skin">
+            <hlsjs-video bind:this={media} playsinline preload="auto"
+              onloadstart={onloadstart} onloadedmetadata={onloadedmetadata} onerror={onerror} onplay={onplay} onplaying={onplaying} onpause={onpause}>
+              <track kind="metadata" label="thumbnails" src={`/api/videos/${id}/sprite.vtt`} default />
+            </hlsjs-video>
+          </video-skin>
+        </video-player>
+      </media-i18n>
+    {:else}
+      <div class="skin placeholder" aria-hidden="true"></div>
+    {/if}
+    {#if loadError}<p class="err" role="alert">{loadError}</p>{/if}
+  </div>
+
+  {#if video}
+    <section class="info">
+      <div class="main">
+        <h2>{video.name}</h2>
+        {#if where}<p class="where">{where}</p>{/if}
+        <div class="row">
+          <Stars value={rating} onchange={setRating} />
+          <FavoriteButton value={favorite} onchange={setFavorite} />
+          {#if resp?.hdr}
+            <div class="seg" role="group" aria-label="Dynamikumfang">
+              <button type="button" aria-pressed={currentForce === 'original'} disabled={switching}
+                onclick={() => switchForce('original')}>Original</button>
+              <button type="button" aria-pressed={currentForce === 'sdr'} disabled={switching}
+                onclick={() => switchForce('sdr')}>SDR</button>
+            </div>
+          {/if}
+        </div>
+        <TagEditor value={tags} onchange={setTags} />
+      </div>
+      <dl class="tech">
+        {#each details as [k, v] (k)}<dt>{k}</dt><dd>{v}</dd>{/each}
+      </dl>
+    </section>
+  {/if}
+</div>
+
+<style>
+  .overlay:focus { outline: none; }
+  .overlay { position: fixed; inset: 0; z-index: 40; overflow-y: auto; background: #050608;
+    padding: 56px 28px 32px; animation: in 0.16s ease-out; }
+  @keyframes in { from { opacity: 0; } }
+  .close { position: fixed; top: 12px; right: 16px; z-index: 1; display: grid; place-items: center;
+    width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--text-dim); }
+  .close:hover { color: var(--text); border-color: var(--text-faint); }
+  .close svg { stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; fill: none; }
+  .stage, .info { width: min(100%, 1280px, calc((100vh - 220px) * 16 / 9)); min-width: min(100%, 560px); margin: 0 auto; }
+  .stage { position: relative; }
+  .skin { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000;
+    --media-accent-color: var(--accent); --media-accent-text-color: var(--accent-ink);
+    --media-border-radius: var(--radius); --media-font-family: var(--font); --media-focus-ring-color: var(--accent); }
+  .placeholder { border-radius: var(--radius); }
+  .err { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; padding: 8px 14px;
+    border-radius: var(--radius); background: var(--surface-hi); border: 1px solid var(--line); color: var(--danger); }
+  .info { display: grid; grid-template-columns: 1fr auto; gap: 16px 40px; padding: 18px 2px 0; }
+  .main { min-width: 0; display: grid; gap: 8px; align-content: start; }
+  h2 { margin: 0; font-size: 19px; font-weight: 400; overflow-wrap: anywhere; }
+  .where { margin: -6px 0 0; color: var(--text-faint); font-size: 13px; overflow-wrap: anywhere; }
+  .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .seg { display: inline-flex; margin-left: 8px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .seg button { background: none; border: 0; padding: 3px 12px; font-size: 12px; color: var(--text-dim); }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+  .seg button:disabled { cursor: progress; }
+  .tech { margin: 0; display: grid; grid-template-columns: auto auto; gap: 3px 18px; align-content: start;
+    font-size: 12px; font-variant-numeric: tabular-nums; }
+  dt { color: var(--text-faint); }
+  dd { margin: 0; color: var(--text-dim); }
+  @media (max-width: 760px) {
+    .overlay { padding: 56px 0 24px; }
+    .stage, .info { width: 100%; min-width: 0; }
+    .info { grid-template-columns: 1fr; padding: 16px 14px 0; }
+  }
+</style>
