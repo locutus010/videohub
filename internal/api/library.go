@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -144,11 +145,12 @@ func registerLibraryRoutes(protected *http.ServeMux, deps Deps) {
 
 type libraryHandler struct{ deps Deps }
 
-func (h *libraryHandler) fail(w http.ResponseWriter, err error) {
+func (h *libraryHandler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, db.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "Video nicht gefunden")
 		return
 	}
+	log.Printf("Bibliothek: %s %s: %v", r.Method, r.URL.Path, err)
 	writeError(w, http.StatusInternalServerError, "Interner Fehler")
 }
 
@@ -174,7 +176,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 func (h *libraryHandler) folders(w http.ResponseWriter, r *http.Request) {
 	counts, err := h.deps.DB.FolderCounts()
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, buildTree(counts))
@@ -219,7 +221,7 @@ func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
 	}
 	vs, total, err := h.deps.DB.ListVideos(q)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	items := make([]VideoDTO, len(vs))
@@ -229,10 +231,10 @@ func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
 }
 
-func (h *libraryHandler) respondVideo(w http.ResponseWriter, id int64) {
+func (h *libraryHandler) respondVideo(w http.ResponseWriter, r *http.Request, id int64) {
 	v, err := h.deps.DB.GetVideo(id)
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toDTO(v))
@@ -240,7 +242,7 @@ func (h *libraryHandler) respondVideo(w http.ResponseWriter, id int64) {
 
 func (h *libraryHandler) get(w http.ResponseWriter, r *http.Request) {
 	if id, ok := videoID(w, r); ok {
-		h.respondVideo(w, id)
+		h.respondVideo(w, r, id)
 	}
 }
 
@@ -261,22 +263,22 @@ func (h *libraryHandler) patch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.deps.DB.GetVideo(id); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	if body.Rating != nil {
 		if err := h.deps.DB.SetRating(id, *body.Rating); err != nil {
-			h.fail(w, err)
+			h.fail(w, r, err)
 			return
 		}
 	}
 	if body.Favorite != nil {
 		if err := h.deps.DB.SetFavorite(id, *body.Favorite); err != nil {
-			h.fail(w, err)
+			h.fail(w, r, err)
 			return
 		}
 	}
-	h.respondVideo(w, id)
+	h.respondVideo(w, r, id)
 }
 
 func (h *libraryHandler) setTags(w http.ResponseWriter, r *http.Request) {
@@ -291,10 +293,10 @@ func (h *libraryHandler) setTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.DB.SetTags(id, body.Tags); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
-	h.respondVideo(w, id)
+	h.respondVideo(w, r, id)
 }
 
 func (h *libraryHandler) progress(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +316,7 @@ func (h *libraryHandler) progress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.DB.SaveProgress(id, body.Position, body.Duration, time.Now()); err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -323,7 +325,7 @@ func (h *libraryHandler) progress(w http.ResponseWriter, r *http.Request) {
 func (h *libraryHandler) tags(w http.ResponseWriter, r *http.Request) {
 	tags, err := h.deps.DB.ListTags()
 	if err != nil {
-		h.fail(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	out := make([]map[string]any, len(tags))

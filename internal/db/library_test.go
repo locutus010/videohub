@@ -255,3 +255,15 @@ func TestPaging(t *testing.T) {
 	require.Equal(t, 5, total)
 	require.Equal(t, []string{"v3.mp4", "v4.mp4"}, names(got))
 }
+
+func TestSearchOperatorCharacters(t *testing.T) {
+	d := openTest(t)
+	addVideo(t, d, "R", "a*b und -x- AND (ab).mp4")
+	for _, q := range []string{"a*b", "-x-", "AND", "(ab)", "NEAR", "OR", "^abc", "a:b"} {
+		_, _, err := d.ListVideos(Query{Text: q})
+		require.NoError(t, err, q)
+	}
+	got, _, err := d.ListVideos(Query{Text: "a*b -x- AND"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+}
