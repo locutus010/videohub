@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { patchVideo, type VideoDTO } from '../lib/api';
   import { navigate } from '../lib/route';
   import { hover } from '../lib/hover';
   import { showToast } from '../lib/toast';
+  import { optimisticField } from '../lib/optimistic';
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
 
@@ -25,24 +27,9 @@
     return `${h ? h + ':' : ''}${mm}:${String(r).padStart(2, '0')}`;
   }
 
-  async function update(patch: { rating?: number; favorite?: boolean }, undo: () => void) {
-    try {
-      await patchVideo(video.id, patch);
-    } catch {
-      undo();
-      showToast('Änderung konnte nicht gespeichert werden.');
-    }
-  }
-  function setRating(n: number) {
-    const old = rating;
-    rating = n;
-    update({ rating: n }, () => (rating = old));
-  }
-  function setFavorite(v: boolean) {
-    const old = favorite;
-    favorite = v;
-    update({ favorite: v }, () => (favorite = old));
-  }
+  const failed = () => showToast('Änderung konnte nicht gespeichert werden.');
+  const setRating = optimisticField(() => rating, (v) => (rating = v), (v) => patchVideo(video.id, { rating: v }), failed);
+  const setFavorite = optimisticField(() => favorite, (v) => (favorite = v), (v) => patchVideo(video.id, { favorite: v }), failed);
 
   function enter() {
     hovering = true;
@@ -52,6 +39,7 @@
     hovering = false;
     if (clip) hover.leave(clip);
   }
+  onDestroy(() => { if (clip) hover.leave(clip); });
   const open = () => navigate({ video: video.id });
 </script>
 

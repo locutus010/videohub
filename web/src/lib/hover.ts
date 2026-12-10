@@ -29,6 +29,7 @@ export function hoverController(delayMs = 150): HoverController {
     pending = video;
     timer = setTimeout(() => {
       pending = null;
+      if (!video.isConnected) return;
       if (active && active !== video) stop(active);
       video.muted = true;
       video.loop = true;

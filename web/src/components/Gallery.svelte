@@ -41,36 +41,40 @@
     return $route.q ? `Suche: ${$route.q}` : 'Alle Videos';
   });
 
-  async function restoreScroll(key: string) {
-    const target = loadScroll(key);
-    if (!scroller) return;
+  // Lädt die erste Seite und stellt die gespeicherte Position `target` wieder her.
+  // `restoring` bleibt gesetzt, damit weder Scroll-Ereignisse noch der Sentinel dazwischenfunken.
+  async function start(key: string, target: number) {
     restoring = true;
+    currentLoaded = false;
+    if (scroller) scroller.scrollTop = 0;
+    await gallery.loadMore();
+    await tick();
+    if (key !== currentKey) return; // ein neuerer Start ist zuständig
+    currentLoaded = true;
     // So viele Seiten nachladen, bis die gespeicherte Position erreichbar ist.
-    while (key === currentKey && scroller.scrollHeight - scroller.clientHeight < target) {
+    while (scroller && target > 0 && key === currentKey && scroller.scrollHeight - scroller.clientHeight < target) {
       const before = $gallery.items.length;
       await gallery.loadMore();
       await tick();
       if ($gallery.items.length === before) break;
     }
-    if (key === currentKey) scroller.scrollTop = target;
+    if (key !== currentKey) return;
+    if (scroller && target > 0) scroller.scrollTop = target;
     restoring = false;
-  }
-
-  async function start(key: string) {
-    currentLoaded = false;
-    if (scroller) scroller.scrollTop = 0;
-    await gallery.loadMore();
-    await tick();
-    currentLoaded = true;
-    if (key === currentKey && loadScroll(key) > 0) await restoreScroll(key);
+    fillViewport();
   }
 
   $effect(() => {
     const key = keyOf($route);
     if (key === currentKey) return;
+    // Ziel zuerst lesen: das Zurücksetzen der Position löst ein Scroll-Ereignis aus.
+    const target = loadScroll(key);
+    restoring = true;
+    cancelAnimationFrame(raf);
+    raf = 0;
     currentKey = key;
     gallery.reset(queryFor($route));
-    start(key);
+    start(key, target);
   });
 
   onMount(() => {
@@ -79,7 +83,7 @@
       if (restoring || raf) return;
       raf = requestAnimationFrame(() => {
         raf = 0;
-        if (scroller) saveScroll(currentKey, scroller.scrollTop);
+        if (scroller && !restoring) saveScroll(currentKey, scroller.scrollTop);
       });
     };
     scroller?.addEventListener('scroll', onscroll, { passive: true });
@@ -87,7 +91,7 @@
       if (entries.some((e) => e.isIntersecting) && !restoring) gallery.loadMore();
     }, { root: scroller, rootMargin: '600px 0px' });
     if (sentinel) io.observe(sentinel);
-    start(currentKey);
+    start(currentKey, loadScroll(currentKey));
     return () => {
       scroller?.removeEventListener('scroll', onscroll);
       cancelAnimationFrame(raf);
@@ -95,13 +99,17 @@
     };
   });
 
-  // Nach jeder Seite erneut prüfen, ob der Sentinel noch sichtbar ist.
-  $effect(() => {
-    void g.items.length;
-    if (!sentinel || !scroller || restoring) return;
+  // Lädt nach, solange der Sentinel noch in Reichweite ist (z. B. nach einer Seite oder nach dem Wiederherstellen).
+  function fillViewport() {
+    if (!sentinel || !scroller || restoring || $gallery.error) return;
     const r = sentinel.getBoundingClientRect();
     const s = scroller.getBoundingClientRect();
-    if (r.top < s.bottom + 600 && g.items.length < g.total) gallery.loadMore();
+    if (r.top < s.bottom + 600 && $gallery.items.length < $gallery.total) gallery.loadMore();
+  }
+  $effect(() => {
+    void g.items.length;
+    void g.error;
+    fillViewport();
   });
 </script>
 
