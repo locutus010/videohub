@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,8 +127,31 @@ func (g Generator) Generate(ctx context.Context, src string, info media.Info, ou
 }
 
 func (g Generator) thumb(ctx context.Context, src string, info media.Info, dst string) error {
-	return g.run(ctx, "-ss", sec(info.Duration*0.2), "-i", src, "-an", "-frames:v", "1",
-		"-vf", chain(info, "scale=480:-2"), "-q:v", "3", dst)
+	return g.frame(ctx, src, info, info.Duration*0.2, chain(info, "scale=480:-2"), "3", dst)
+}
+
+// frame schreibt das Einzelbild bei t (Sekunden). Ein Suchen hinter das letzte
+// Bild lässt ffmpeg mit Exitcode 0 und ohne Ausgabe enden (bei kurzen Videos
+// oder Zeitstempeln knapp vor dem Ende). Deshalb wird t vom Ende ferngehalten
+// und bei fehlender Ausgabedatei früher (zuletzt am Anfang) erneut versucht.
+func (g Generator) frame(ctx context.Context, src string, info media.Info, t float64, vf, quality, dst string) error {
+	latest := math.Max(0, info.Duration-math.Min(0.5, info.Duration/2))
+	t = math.Max(0, math.Min(t, latest))
+	tries := []float64{t, math.Max(0, t-1), 0}
+	for i, at := range tries {
+		if i > 0 && at >= tries[i-1] {
+			continue
+		}
+		os.Remove(dst)
+		err := g.run(ctx, "-ss", sec(at), "-i", src, "-an", "-sn", "-frames:v", "1", "-vf", vf, "-q:v", quality, dst)
+		if err != nil {
+			return err
+		}
+		if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("ffmpeg lieferte kein Bild (Laufzeit %.3f s)", info.Duration)
 }
 
 func (g Generator) hover(ctx context.Context, src string, info media.Info, tmp string) error {
@@ -155,11 +179,7 @@ func (g Generator) sprite(ctx context.Context, src string, info media.Info, tmp 
 	scale := fmt.Sprintf("scale=%d:%d", p.TileW, p.TileH)
 	for i := 0; i < p.Count; i++ {
 		t := float64(i)*p.Interval + p.Interval/2
-		if max := info.Duration * 0.98; t > max {
-			t = max
-		}
-		err := g.run(ctx, "-ss", sec(t), "-i", src, "-an", "-sn", "-frames:v", "1",
-			"-vf", chain(info, scale), "-q:v", "5", filepath.Join(tmp, fmt.Sprintf("tile%04d.jpg", i)))
+		err := g.frame(ctx, src, info, t, chain(info, scale), "5", filepath.Join(tmp, fmt.Sprintf("tile%04d.jpg", i)))
 		if err != nil {
 			return err
 		}

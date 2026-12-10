@@ -2,6 +2,7 @@ package preview
 
 import (
 	"context"
+	"fmt"
 	"image/jpeg"
 	"math/rand"
 	"os"
@@ -165,4 +166,25 @@ func TestGenerateWithNice(t *testing.T) {
 	out := filepath.Join(dir, "o")
 	require.NoError(t, Generator{FFmpeg: "ffmpeg", Nice: 10}.Generate(context.Background(), src, probe(t, src), out))
 	assert.FileExists(t, filepath.Join(out, "thumb.jpg"))
+}
+
+func TestGenerateShortVideos(t *testing.T) {
+	for _, secs := range []float64{3, 1, 0.5} {
+		t.Run(fmt.Sprintf("%gs", secs), func(t *testing.T) {
+			dir := t.TempDir()
+			src := media.MakeTestVideo(t, "ffmpeg", dir, "kurz.mp4", media.TestVideoOpts{Seconds: secs})
+			out := filepath.Join(dir, "out")
+			require.NoError(t, Generator{FFmpeg: "ffmpeg", Threads: 2}.Generate(context.Background(), src, probe(t, src), out))
+			for _, n := range []string{"thumb.jpg", "hover.mp4", "sprite.jpg", "sprite.vtt"} {
+				st, err := os.Stat(filepath.Join(out, n))
+				require.NoError(t, err, n)
+				assert.Greater(t, st.Size(), int64(0), n)
+			}
+			vtt, _ := os.ReadFile(filepath.Join(out, "sprite.vtt"))
+			assert.Equal(t, 1, strings.Count(string(vtt), "#xywh="), "genau eine Kachel")
+			assert.Contains(t, string(vtt), "#xywh=0,0,160,90")
+			sp := probe(t, filepath.Join(out, "sprite.jpg"))
+			assert.Equal(t, 1600, sp.Width)
+		})
+	}
 }
