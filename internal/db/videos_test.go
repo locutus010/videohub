@@ -333,3 +333,25 @@ func TestSetPreviewStateAndCounts(t *testing.T) {
 	assert.Equal(t, "kaputt", v.PreviewError)
 	assert.ErrorIs(t, d.SetPreviewState(9999, "done", ""), ErrNotFound)
 }
+
+func TestFinishPreviewIsConditional(t *testing.T) {
+	d := openTest(t)
+	v := &Video{Root: "r", RelPath: "a.mp4", Fingerprint: "fp1", MTime: time.Unix(5, 0)}
+	require.NoError(t, d.InsertVideo(v))
+	claimed, err := d.GetVideo(v.ID)
+	require.NoError(t, err)
+
+	// Datei ändert sich, während die Vorschau entsteht.
+	require.NoError(t, d.UpdateFile(v.ID, 10, time.Unix(6, 0), "fp2", media.Info{Duration: 9}, ""))
+	ok, err := d.FinishPreview(claimed, "done", "")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	got, _ := d.GetVideo(v.ID)
+	assert.Equal(t, "pending", got.PreviewState)
+
+	ok, err = d.FinishPreview(got, "done", "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	got, _ = d.GetVideo(v.ID)
+	assert.Equal(t, "done", got.PreviewState)
+}

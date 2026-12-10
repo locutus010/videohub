@@ -43,7 +43,7 @@ func (g Generator) buildArgs(args ...string) []string {
 // command baut den ffmpeg-Aufruf, bei Nice > 0 mit `nice -n` davor.
 func (g Generator) command(ctx context.Context, args ...string) *exec.Cmd {
 	full := g.buildArgs(args...)
-	if g.Nice > 0 {
+	if _, err := exec.LookPath("nice"); g.Nice > 0 && err == nil {
 		return exec.CommandContext(ctx, "nice", append([]string{"-n", strconv.Itoa(g.Nice), g.FFmpeg}, full...)...)
 	}
 	return exec.CommandContext(ctx, g.FFmpeg, full...)

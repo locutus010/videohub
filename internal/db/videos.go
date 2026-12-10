@@ -309,3 +309,17 @@ func (d *DB) PreviewCounts() (pending, done, failed int, err error) {
 	}
 	return pending, done, failed, rows.Err()
 }
+
+// FinishPreview setzt das Ergebnis einer Vorschau nur, wenn das Video noch "pending" ist und
+// Fingerabdruck und Änderungszeit denen des beanspruchten v entsprechen. false heißt: ein Scan
+// hat die Datei inzwischen verändert (oder das Video entfernt), das Ergebnis ist überholt.
+func (d *DB) FinishPreview(v Video, state, errMsg string) (bool, error) {
+	res, err := d.sql.Exec(`UPDATE videos SET preview_state = ?, preview_error = ?
+		WHERE id = ? AND preview_state = 'pending' AND fingerprint = ? AND mtime = ?`,
+		state, errMsg, v.ID, v.Fingerprint, v.MTime.UnixNano())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}

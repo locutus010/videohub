@@ -129,25 +129,34 @@ func (q *Queue) worker(ctx context.Context) {
 			}
 			continue
 		}
-		q.process(ctx, v)
+		healthy := q.process(ctx, v)
 		q.release(v.ID)
+		if !healthy && q.wait(ctx, idleWait, nil) {
+			return
+		}
 	}
 }
 
-func (q *Queue) process(ctx context.Context, v db.Video) {
+// process erzeugt die Vorschau; false heißt: Datenbank-Schreibfehler, der Worker soll pausieren.
+func (q *Queue) process(ctx context.Context, v db.Video) bool {
 	src := filepath.Join(q.MediaRoot, v.Root, filepath.FromSlash(v.RelPath))
 	err := q.Gen.Generate(ctx, src, v.Info, Dir(q.CacheDir, v.ID))
+	state, msg := "done", ""
 	switch {
 	case err == nil:
-		if e := q.DB.SetPreviewState(v.ID, "done", ""); e != nil {
-			q.logger().Error("Vorschau-Zustand speichern fehlgeschlagen", "id", v.ID, "fehler", e)
-		}
 	case ctx.Err() != nil:
-		// Beenden des Programms: Auftrag bleibt ausstehend.
+		return true // Beenden des Programms: Auftrag bleibt ausstehend
 	default:
 		q.logger().Warn("Vorschau fehlgeschlagen", "id", v.ID, "datei", v.RelPath, "fehler", err)
-		if e := q.DB.SetPreviewState(v.ID, "failed", err.Error()); e != nil {
-			q.logger().Error("Vorschau-Zustand speichern fehlgeschlagen", "id", v.ID, "fehler", e)
-		}
+		state, msg = "failed", err.Error()
 	}
+	ok, e := q.DB.FinishPreview(v, state, msg)
+	if e != nil {
+		q.logger().Error("Vorschau-Zustand speichern fehlgeschlagen", "id", v.ID, "fehler", e)
+		return false
+	}
+	if !ok {
+		q.logger().Info("Vorschau überholt, Datei wurde inzwischen geändert", "id", v.ID)
+	}
+	return true
 }

@@ -204,3 +204,18 @@ func TestDir(t *testing.T) {
 	assert.Equal(t, filepath.Join("/c", "previews", "42"), Dir("/c", 42))
 	_ = os.PathSeparator
 }
+
+func TestQueueSupersededByScanIsRequeued(t *testing.T) {
+	q, fm, ids := newQueueEnv(t, "a.mp4")
+	fm.delay = 100 * time.Millisecond
+	fm.started = make(chan string, 4)
+	startQueue(t, q)
+	<-fm.started // erster Lauf läuft
+	require.NoError(t, q.DB.UpdateFile(ids[0], 99, time.Unix(1700000999, 0), "neu", media.Info{Duration: 30}, ""))
+	q.Wake()
+	require.Eventually(t, func() bool { return fm.callCount() == 2 }, 5*time.Second, 20*time.Millisecond,
+		"geänderte Datei muss erneut erzeugt werden")
+	require.Eventually(t, func() bool { _, d, _ := counts(t, q); return d == 1 }, 5*time.Second, 20*time.Millisecond)
+	v, _ := q.DB.GetVideo(ids[0])
+	assert.Equal(t, "done", v.PreviewState)
+}
