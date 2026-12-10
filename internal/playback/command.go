@@ -103,7 +103,7 @@ func BuildArgs(in CmdInput) ([]string, error) {
 	// mpegts_copyts=1 (Option des TS-Muxers, daher über segment_format_options): ohne sie
 	// addiert der Muxer 1,4 s Anfangsverzögerung auf jedes Segment.
 	a = append(a, "-segment_start_number", strconv.Itoa(in.From),
-		"-reset_timestamps", "0", "-output_ts_offset", seek, "-segment_format_options", "mpegts_copyts=1",
+		"-avoid_negative_ts", "disabled", "-reset_timestamps", "0", "-output_ts_offset", seek, "-segment_format_options", "mpegts_copyts=1",
 		filepath.Join(in.OutDir, "%d.ts"))
 	return a, nil
 }
