@@ -39,7 +39,9 @@ func servePreview(w http.ResponseWriter, r *http.Request, deps Deps, name string
 		return
 	}
 	w.Header().Set("Content-Type", previewTypes[name])
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	// Neu erzeugte Vorschauen behalten ihre Adresse: der Browser fragt jedes Mal nach und
+	// bekommt über Last-Modified/If-Modified-Since ein 304, solange sich nichts geändert hat.
+	w.Header().Set("Cache-Control", "private, no-cache")
 	if name != "sprite.vtt" {
 		http.ServeFile(w, r, path)
 		return

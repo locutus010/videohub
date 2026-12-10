@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -47,9 +48,29 @@ func TestPreviewRoutes(t *testing.T) {
 		rec := do(h, "GET", base+name, "", cookie)
 		assert.Equal(t, 200, rec.Code, name)
 		assert.Contains(t, rec.Header().Get("Content-Type"), ct, name)
-		assert.Equal(t, "private, max-age=86400", rec.Header().Get("Cache-Control"), name)
+		// Neu erzeugte Vorschauen behalten ihre Adresse: immer nachfragen, Last-Modified erlaubt 304.
+		assert.Equal(t, "private, no-cache", rec.Header().Get("Cache-Control"), name)
+		lm := rec.Header().Get("Last-Modified")
+		require.NotEmpty(t, lm, name)
+		req := httptest.NewRequest("GET", base+name, nil)
+		req.AddCookie(cookie)
+		req.Header.Set("If-Modified-Since", lm)
+		cond := httptest.NewRecorder()
+		h.ServeHTTP(cond, req)
+		assert.Equal(t, 304, cond.Code, name)
 	}
 	assert.Equal(t, "JPG", do(h, "GET", base+"thumb.jpg", "", cookie).Body.String())
+	// Neu erzeugt (jüngere Änderungszeit): wieder vollständig ausgeliefert.
+	old := do(h, "GET", base+"thumb.jpg", "", cookie).Header().Get("Last-Modified")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "thumb.jpg"), []byte("NEU"), 0o644))
+	require.NoError(t, os.Chtimes(filepath.Join(dir, "thumb.jpg"), time.Now().Add(time.Hour), time.Now().Add(time.Hour)))
+	req := httptest.NewRequest("GET", base+"thumb.jpg", nil)
+	req.AddCookie(cookie)
+	req.Header.Set("If-Modified-Since", old)
+	fresh := httptest.NewRecorder()
+	h.ServeHTTP(fresh, req)
+	assert.Equal(t, 200, fresh.Code)
+	assert.Equal(t, "NEU", fresh.Body.String())
 	assert.Contains(t, do(h, "GET", base+"sprite.vtt", "", cookie).Body.String(),
 		"\n"+base+"sprite.jpg#xywh=0,0,160,90")
 
