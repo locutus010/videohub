@@ -1,0 +1,420 @@
+package playback
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/locutus010/videohub/internal/db"
+)
+
+const (
+	// lookahead: so viele Segmente hinter dem gerade geschriebenen wartet eine Anfrage
+	// auf den laufenden ffmpeg, statt ihn neu zu starten.
+	lookahead   = 5
+	segmentWait = 30 * time.Second
+	killGrace   = 3 * time.Second
+	pollEvery   = 100 * time.Millisecond
+)
+
+var (
+	ErrNoSession = errors.New("Abspielsitzung nicht gefunden")
+	ErrNoSegment = errors.New("Segment nicht gefunden")
+)
+
+// Manager verwaltet die HLS-Sitzungen. Es gibt höchstens eine Sitzung (ein Nutzer).
+type Manager struct {
+	FFmpeg, FFprobe, TmpDir string
+	GPU                     bool
+	IdleTimeout             time.Duration // Sitzungen ohne Anfrage so lange werden beendet
+	Log                     *slog.Logger
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+}
+
+// Session ist eine HLS-Sitzung zu einem Video.
+type Session struct {
+	ID     string
+	D      Decision
+	Starts []float64
+
+	video db.Video
+	src   string
+	dir   string
+
+	lastUsed atomic.Int64 // Unix-Nanosekunden der letzten Anfrage
+
+	mu     sync.Mutex // schützt alles darunter
+	proc   *ffmpegRun
+	done   map[int]bool // fertige Segmente früherer, beendeter Läufe
+	closed bool
+}
+
+// ffmpegRun ist ein ffmpeg-Prozess, der die Segmente ab from schreibt.
+type ffmpegRun struct {
+	cmd    *exec.Cmd
+	from   int
+	exited chan struct{} // wird nach Wait geschlossen
+	err    error         // gültig nach exited
+	stderr *bytes.Buffer
+}
+
+func (r *ffmpegRun) hasExited() bool {
+	select {
+	case <-r.exited:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *ffmpegRun) exitedCleanly() bool { return r.hasExited() && r.err == nil }
+
+func (m *Manager) logger() *slog.Logger {
+	if m.Log != nil {
+		return m.Log
+	}
+	return slog.Default()
+}
+
+func newSessionID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand schlägt unter Linux nicht fehl
+	}
+	return hex.EncodeToString(b)
+}
+
+// Prepare leert TmpDir (Reste eines früheren Programmlaufs) und legt es neu an.
+func (m *Manager) Prepare() error {
+	if err := os.RemoveAll(m.TmpDir); err != nil {
+		return fmt.Errorf("Zwischenspeicher %s leeren: %w", m.TmpDir, err)
+	}
+	return os.MkdirAll(m.TmpDir, 0o755)
+}
+
+// Run beendet im Hintergrund Sitzungen, die seit IdleTimeout keine Anfrage hatten.
+// Endet ctx, werden alle Sitzungen beendet; Run kehrt erst danach zurück.
+func (m *Manager) Run(ctx context.Context) {
+	tick := min(max(m.IdleTimeout/4, 100*time.Millisecond), 5*time.Second)
+	t := time.NewTicker(tick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			m.StopAll()
+			return
+		case <-t.C:
+			m.stopIdle()
+		}
+	}
+}
+
+func (m *Manager) stopIdle() {
+	if m.IdleTimeout <= 0 {
+		return
+	}
+	m.mu.Lock()
+	var idle []string
+	for id, s := range m.sessions {
+		if time.Since(time.Unix(0, s.lastUsed.Load())) > m.IdleTimeout {
+			idle = append(idle, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range idle {
+		m.logger().Info("Abspielsitzung ohne Anfrage beendet", "sitzung", id)
+		m.Stop(id)
+	}
+}
+
+// Start legt eine neue Sitzung an und beendet vorher alle anderen. ffmpeg startet
+// erst mit der ersten Segment-Anfrage.
+func (m *Manager) Start(ctx context.Context, v db.Video, absPath string, d Decision) (*Session, error) {
+	if d.Mode != ModeRemux && d.Mode != ModeTranscode {
+		return nil, fmt.Errorf("Abspielart %q braucht keine Sitzung", d.Mode)
+	}
+	m.StopAll()
+
+	var kf []float64
+	if d.Mode == ModeRemux {
+		var err error
+		kf, err = Keyframes(ctx, m.FFprobe, absPath)
+		if err != nil || len(kf) == 0 {
+			// Ohne Schlüsselbilder lässt sich nicht verlustfrei schneiden: auf dem Prozessor umwandeln.
+			m.logger().Warn("Keine Schlüsselbilder gefunden, wandle stattdessen um", "id", v.ID, "datei", v.RelPath, "fehler", err)
+			d = Decision{Mode: ModeTranscode, Encoder: EncoderCPU, CopyAudio: d.CopyAudio}
+			if v.Info.Is4K() {
+				d.MaxHeight = 1080
+			}
+			kf = nil
+		}
+	}
+	s := &Session{
+		ID: newSessionID(), D: d, Starts: PlanSegments(v.Info.Duration, kf, SegmentTarget),
+		video: v, src: absPath, done: map[int]bool{},
+	}
+	s.touch()
+	s.dir = filepath.Join(m.TmpDir, s.ID)
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return nil, fmt.Errorf("Sitzungsordner anlegen: %w", err)
+	}
+	m.mu.Lock()
+	if m.sessions == nil {
+		m.sessions = map[string]*Session{}
+	}
+	m.sessions[s.ID] = s
+	m.mu.Unlock()
+	m.logger().Info("Abspielsitzung gestartet", "sitzung", s.ID, "id", v.ID, "art", d.Mode, "encoder", d.Encoder, "segmente", len(s.Starts))
+	return s, nil
+}
+
+// session sucht die Sitzung und vermerkt die Anfrage.
+func (m *Manager) session(id string) (*Session, error) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	m.mu.Unlock()
+	if s == nil {
+		return nil, ErrNoSession
+	}
+	s.touch()
+	return s, nil
+}
+
+func (s *Session) touch() { s.lastUsed.Store(time.Now().UnixNano()) }
+
+// Playlist liefert die HLS-Playlist der Sitzung.
+func (m *Manager) Playlist(id string) (string, error) {
+	s, err := m.session(id)
+	if err != nil {
+		return "", err
+	}
+	return Playlist(s.Starts, s.video.Info.Duration, func(i int) string {
+		return "/api/hls/" + s.ID + "/" + strconv.Itoa(i) + ".ts"
+	}), nil
+}
+
+// Segment liefert den Pfad des fertigen Segments n und startet ffmpeg bei Bedarf
+// (neu). Es wartet höchstens 30 s.
+func (m *Manager) Segment(ctx context.Context, id string, n int) (string, error) {
+	s, err := m.session(id)
+	if err != nil {
+		return "", err
+	}
+	if n < 0 || n >= len(s.Starts) {
+		return "", ErrNoSegment
+	}
+	ctx, cancel := context.WithTimeout(ctx, segmentWait)
+	defer cancel()
+	for {
+		path, err := m.segmentStep(s, n)
+		if path != "" || err != nil {
+			s.touch()
+			return path, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("Segment %d nicht rechtzeitig fertig: %w", n, ctx.Err())
+		case <-time.After(pollEvery):
+		}
+	}
+}
+
+// segmentStep prüft einmal, ob n fertig ist, und startet ffmpeg neu, wenn der
+// laufende Prozess n nicht bald liefert. "" ohne Fehler heißt: weiter warten.
+func (m *Manager) segmentStep(s *Session, n int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", ErrNoSession
+	}
+	if s.ready(n) {
+		return s.segPath(n), nil
+	}
+	p := s.proc
+	if p != nil && p.from <= n && p.hasExited() {
+		// Der Lauf hat n abgedeckt und ist vorbei, ohne n zu liefern.
+		return "", fmt.Errorf("ffmpeg (ab Segment %d) beendet ohne Segment %d: %v: %s",
+			p.from, n, p.err, strings.TrimSpace(p.stderr.String()))
+	}
+	if p != nil && !p.hasExited() && n >= p.from {
+		if cur := s.writing(); n <= cur+lookahead {
+			return "", nil
+		}
+	}
+	return "", m.restart(s, n)
+}
+
+func (s *Session) segPath(n int) string { return filepath.Join(s.dir, strconv.Itoa(n)+".ts") }
+
+func (s *Session) exists(n int) bool {
+	_, err := os.Stat(s.segPath(n))
+	return err == nil
+}
+
+// ready: n.ts ist vollständig. Ein Segment des laufenden Prozesses ist fertig, sobald
+// das nächste begonnen hat oder der Prozess fehlerfrei endete.
+func (s *Session) ready(n int) bool {
+	if s.done[n] {
+		return true
+	}
+	p := s.proc
+	return p != nil && n >= p.from && s.exists(n) && (s.exists(n+1) || p.exitedCleanly())
+}
+
+// writing ist das Segment, das der laufende Prozess gerade schreibt (oder als Nächstes).
+func (s *Session) writing() int {
+	cur := s.proc.from
+	for s.exists(cur + 1) {
+		cur++
+	}
+	return cur
+}
+
+// restart beendet den laufenden ffmpeg und startet ihn ab Segment from neu.
+func (m *Manager) restart(s *Session, from int) error {
+	s.stopProc()
+	for k := from; k < len(s.Starts); k++ {
+		delete(s.done, k)
+		_ = os.Remove(s.segPath(k))
+	}
+	args, err := BuildArgs(CmdInput{FFmpeg: m.FFmpeg, Src: s.src, OutDir: s.dir, Info: s.video.Info, D: s.D, Starts: s.Starts, From: from})
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(m.FFmpeg, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	r := &ffmpegRun{cmd: cmd, from: from, exited: make(chan struct{}), stderr: &bytes.Buffer{}}
+	cmd.Stderr = &limitedWriter{buf: r.stderr, max: 4096}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("ffmpeg starten: %w", err)
+	}
+	go func() {
+		r.err = cmd.Wait()
+		close(r.exited)
+	}()
+	s.proc = r
+	m.logger().Debug("ffmpeg gestartet", "sitzung", s.ID, "ab", from, "pid", cmd.Process.Pid)
+	return nil
+}
+
+// stopProc beendet den laufenden ffmpeg, merkt sich dessen fertige Segmente und
+// löscht das unvollständige. Aufruf mit s.mu.
+func (s *Session) stopProc() {
+	p := s.proc
+	if p == nil {
+		return
+	}
+	clean := p.exitedCleanly()
+	if !clean {
+		killGroup(p)
+	}
+	k := p.from
+	for ; k < len(s.Starts) && s.exists(k); k++ {
+		if clean || s.exists(k+1) {
+			s.done[k] = true
+		} else {
+			_ = os.Remove(s.segPath(k)) // abgebrochen, unvollständig
+		}
+	}
+	s.proc = nil
+}
+
+// killGroup schickt der Prozessgruppe SIGTERM, nach 3 s SIGKILL, und wartet auf das Ende.
+func killGroup(p *ffmpegRun) {
+	if p.hasExited() {
+		return
+	}
+	pgid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	select {
+	case <-p.exited:
+		return
+	case <-time.After(killGrace):
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	<-p.exited
+}
+
+// pid des laufenden ffmpeg (0 ohne Prozess); für Tests.
+func (s *Session) pid() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.proc == nil {
+		return 0
+	}
+	return s.proc.cmd.Process.Pid
+}
+
+// Stop beendet die Sitzung: ffmpeg wird beendet, der Sitzungsordner gelöscht.
+func (m *Manager) Stop(id string) {
+	m.mu.Lock()
+	s := m.sessions[id]
+	delete(m.sessions, id)
+	m.mu.Unlock()
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.closed = true
+	if s.proc != nil {
+		killGroup(s.proc)
+		s.proc = nil
+	}
+	s.mu.Unlock()
+	if err := os.RemoveAll(s.dir); err != nil {
+		m.logger().Warn("Sitzungsordner löschen fehlgeschlagen", "ordner", s.dir, "fehler", err)
+	}
+}
+
+// StopAll beendet alle Sitzungen.
+func (m *Manager) StopAll() {
+	m.mu.Lock()
+	ids := make([]string, 0, len(m.sessions))
+	for id := range m.sessions {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.Stop(id)
+	}
+}
+
+// CPUBusy ist wahr, solange eine Sitzung auf dem Prozessor umwandelt.
+func (m *Manager) CPUBusy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, s := range m.sessions {
+		if s.D.Mode == ModeTranscode && s.D.Encoder == EncoderCPU {
+			return true
+		}
+	}
+	return false
+}
+
+// limitedWriter behält höchstens max Bytes (für Fehlermeldungen von ffmpeg).
+type limitedWriter struct {
+	buf *bytes.Buffer
+	max int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if room := w.max - w.buf.Len(); room > 0 {
+		w.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}

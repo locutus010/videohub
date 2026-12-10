@@ -17,6 +17,7 @@ import (
 	"github.com/locutus010/videohub/internal/auth"
 	"github.com/locutus010/videohub/internal/config"
 	"github.com/locutus010/videohub/internal/db"
+	"github.com/locutus010/videohub/internal/playback"
 	"github.com/locutus010/videohub/internal/preview"
 	"github.com/locutus010/videohub/internal/scan"
 )
@@ -68,6 +69,18 @@ func run(cfg config.Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
+	player := &playback.Manager{
+		FFmpeg: cfg.FFmpeg, FFprobe: cfg.FFprobe,
+		TmpDir:      filepath.Join(cfg.DataDir, "transcode"),
+		GPU:         false, // Task 12: GPU-Erkennung
+		IdleTimeout: 60 * time.Second,
+	}
+	if err := player.Prepare(); err != nil {
+		return err
+	}
+	playerDone := make(chan struct{})
+	go func() { player.Run(ctx); close(playerDone) }()
+
 	scanner := &scan.Scanner{DB: database, MediaRoot: cfg.MediaRoot, FFprobe: cfg.FFprobe}
 	queue := &preview.Queue{
 		DB:        database,
@@ -75,7 +88,7 @@ func run(cfg config.Config) error {
 		MediaRoot: cfg.MediaRoot,
 		CacheDir:  cfg.DataDir,
 		Workers:   cfg.PreviewWorkers,
-		Busy:      func() bool { return false }, // Task 11: Manager.CPUBusy
+		Busy:      player.CPUBusy,
 	}
 	scanner.OnDone = queue.Wake
 	go queue.Run(ctx)
@@ -86,6 +99,7 @@ func run(cfg config.Config) error {
 		Addr: ":" + strconv.Itoa(cfg.Port),
 		Handler: api.NewRouter(api.Deps{
 			Auth: authSvc, DB: database, Scanner: scanner, ScanTrigger: scanTrigger, CacheDir: cfg.DataDir,
+			MediaRoot: cfg.MediaRoot, Playback: player,
 			PreviewStats: func() api.PreviewStats {
 				p, d, f, err := database.PreviewCounts()
 				if err != nil {
@@ -102,13 +116,18 @@ func run(cfg config.Config) error {
 
 	select {
 	case err := <-errc:
+		stop() // beendet auch alle Abspielsitzungen
+		<-playerDone
 		return err
 	case <-ctx.Done():
 	}
 	log.Println("Beende Videohub …")
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = srv.Shutdown(shutCtx)
+	<-playerDone
+	player.StopAll() // Sitzungen, die noch laufende Anfragen während des Herunterfahrens angelegt haben
+	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
