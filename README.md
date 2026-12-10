@@ -25,8 +25,28 @@ verändert.
   docker run --rm --gpus all debian:bookworm-slim nvidia-smi
   ```
 
-  Erscheint die Tabelle mit der Grafikkarte, passt alles. Ohne Toolkit (oder mit `VH_GPU=off`)
-  läuft Videohub trotzdem; 4K-HEVC wird dann auf dem Prozessor umgewandelt.
+  Erscheint die Tabelle mit der Grafikkarte, passt alles.
+
+### Ohne GPU bzw. ohne Container Toolkit
+
+Beide Compose-Dateien reservieren eine NVIDIA-Grafikkarte (`deploy.resources.reservations.devices`).
+Ohne Container Toolkit startet der Container damit **nicht**. In diesem Fall den kompletten
+`deploy:`-Block aus `compose.yaml` bzw. `compose.release.yaml` (bzw. aus dem Portainer-Stack)
+entfernen und `VH_GPU=off` setzen. Videohub läuft dann vollständig auf dem Prozessor; 4K-HEVC wird
+auf 1080p umgewandelt.
+
+### Ältere NVIDIA-Treiber
+
+Das Image enthält `jellyfin-ffmpeg8`. Neuere ffmpeg-Versionen setzen für NVENC/NVDEC einen
+entsprechend neuen Treiber voraus. Meldet Videohub trotz funktionierendem `nvidia-smi` keine GPU,
+kann ein Image mit älterem Jellyfin-ffmpeg helfen:
+
+```bash
+docker build --build-arg JELLYFIN_FFMPEG=jellyfin-ffmpeg7 -t videohub:dev .
+```
+
+Welche Treiberversion eine bestimmte Karte (etwa eine GTX 1070) mindestens braucht, ist hier nicht
+geprüft; im Zweifel den Treiber aktualisieren oder `jellyfin-ffmpeg7` ausprobieren.
 
 ## Videoordner einbinden
 
@@ -42,6 +62,10 @@ volumes:
 
 Der Host-Pfad links ist frei wählbar (oder per `VH_MEDIA_FILME` in einer `.env`). `:ro` bleibt
 stehen: Videohub schreibt dort ohnehin nie, der Schreibschutz macht es zusätzlich sicher.
+
+Der Container läuft als Nutzer mit **UID 10001**. Die Videos müssen für ihn lesbar sein (Dateien
+mindestens `o+r`, Verzeichnisse `o+rx`, oder Gruppe/ACL für UID 10001), sonst erscheinen sie mit
+Lesefehler bzw. gar nicht.
 
 ## Starten
 
@@ -59,7 +83,8 @@ Aus dem veröffentlichten Image: `compose.release.yaml` verwenden
 Stacks, Web editor: Inhalt von `compose.release.yaml` einfügen, Host-Pfade der Videoordner
 anpassen, Umgebungsvariablen (siehe unten) im Stack setzen, Deploy. Das Image trägt eine feste
 Versionsnummer; zum Aktualisieren die Marke hochsetzen und den Stack neu ausrollen. Die GPU-
-Reservierung (`deploy.resources.reservations.devices`) setzt das Container Toolkit voraus.
+Reservierung (`deploy.resources.reservations.devices`) setzt das Container Toolkit voraus; ohne
+Toolkit den `deploy:`-Block entfernen (siehe oben).
 
 ## Erster Start
 

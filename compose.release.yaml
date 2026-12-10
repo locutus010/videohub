@@ -3,6 +3,7 @@
 # sinnvolles Arbeitsverzeichnis).
 #
 # Voraussetzung: NVIDIA-Treiber und NVIDIA Container Toolkit auf dem Host (siehe README).
+# Ohne Toolkit/GPU: den deploy:-Block unten entfernen und VH_GPU=off setzen.
 services:
   videohub:
     # Feste Version statt 'latest': ein Stack, der beim nächsten Repull unangekündigt
@@ -34,6 +35,7 @@ services:
       # - ${VH_MEDIA_SERIEN:-/srv/videos/serien}:/media/Serien:ro
 
     # Gibt dem Container die GPU (NVDEC/NVENC nur für 4K-HEVC-Wiedergabe).
+    # Ohne NVIDIA Container Toolkit startet der Container damit nicht: Block dann entfernen.
     deploy:
       resources:
         reservations:
