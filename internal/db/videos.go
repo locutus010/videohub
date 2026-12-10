@@ -110,6 +110,9 @@ func (d *DB) VideoByPath(root, rel string) (Video, bool, error) {
 
 // MissingByFingerprint findet ein als fehlend markiertes Video mit gleichem Fingerabdruck.
 func (d *DB) MissingByFingerprint(fp string) (Video, bool, error) {
+	if fp == "" {
+		return Video{}, false, nil
+	}
 	return d.findOne("missing = 1 AND fingerprint = ? ORDER BY id", fp)
 }
 

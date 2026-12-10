@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -235,4 +236,46 @@ func TestReopenKeepsData(t *testing.T) {
 	require.NoError(t, d.sql.QueryRow("PRAGMA busy_timeout").Scan(&bt))
 	require.Equal(t, 1, fk)
 	require.Equal(t, 5000, bt)
+}
+
+func TestConcurrentWriters(t *testing.T) {
+	d := openTest(t)
+	var ids []int64
+	for i := 0; i < 50; i++ {
+		v := newVideo("Filme", fmt.Sprintf("v%d.mkv", i), fmt.Sprintf("fp%d", i))
+		require.NoError(t, d.InsertVideo(v))
+		ids = append(ids, v.ID)
+	}
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	errs := make(chan error, 3)
+	run := func(f func(i int) error) {
+		go func() {
+			for i := 0; time.Now().Before(deadline); i++ {
+				if err := f(i); err != nil {
+					errs <- err
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+	run(func(int) error { _, err := d.MarkMissingExcept("Filme", map[int64]bool{ids[0]: true}); return err })
+	run(func(i int) error { return d.SetSetting("k", fmt.Sprint(i)) })
+	run(func(i int) error {
+		return d.UpdateFile(ids[1], int64(i), time.Unix(int64(i), 0), "x", media.Info{}, "")
+	})
+	for i := 0; i < 3; i++ {
+		require.NoError(t, <-errs)
+	}
+}
+
+func TestMissingByFingerprintEmpty(t *testing.T) {
+	d := openTest(t)
+	v := newVideo("Filme", "a.mkv", "")
+	require.NoError(t, d.InsertVideo(v))
+	_, err := d.MarkMissingExcept("Filme", map[int64]bool{})
+	require.NoError(t, err)
+	_, ok, err := d.MissingByFingerprint("")
+	require.NoError(t, err)
+	require.False(t, ok)
 }

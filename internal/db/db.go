@@ -28,7 +28,7 @@ type DB struct {
 // Open öffnet (und legt bei Bedarf an) die Datenbank und führt Migrationen aus.
 func Open(path string) (*DB, error) {
 	dsn := "file:" + path +
-		"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+		"?_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_txlock=immediate"
 	sdb, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("Datenbank öffnen: %w", err)
