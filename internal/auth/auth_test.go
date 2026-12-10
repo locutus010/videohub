@@ -98,3 +98,19 @@ func TestLogoutInvalidatesSession(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.JSONEq(t, `{"error":"Nicht angemeldet"}`, rec.Body.String())
 }
+
+func TestLoginSweepsExpiredSessions(t *testing.T) {
+	s, _ := newService(t)
+	require.NoError(t, s.Setup("geheim1"))
+	t0 := time.Unix(1900000000, 0)
+	clock := t0
+	s.Now = func() time.Time { return clock }
+	old, err := s.Login("geheim1")
+	require.NoError(t, err)
+	clock = t0.Add(auth.SessionLifetime + time.Hour)
+	_, err = s.Login("geheim1")
+	require.NoError(t, err)
+	ok, err := s.DB.SessionValid(old, t0)
+	require.NoError(t, err)
+	assert.False(t, ok, "abgelaufene Sitzung beim Anmelden entfernt")
+}

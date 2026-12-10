@@ -183,6 +183,25 @@ func TestSessions(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestSessionValidIsReadOnly(t *testing.T) {
+	d := openTest(t)
+	now := time.Unix(1900000000, 0)
+	require.NoError(t, d.CreateSession("alt", now.Add(time.Hour)))
+	ok, err := d.SessionValid("alt", now.Add(2*time.Hour))
+	require.NoError(t, err)
+	require.False(t, ok, "abgelaufen")
+	// Die Prüfung löscht nichts: zu einem früheren Zeitpunkt gilt die Sitzung noch.
+	ok, _ = d.SessionValid("alt", now)
+	require.True(t, ok)
+
+	require.NoError(t, d.CreateSession("neu", now.Add(5*time.Hour)))
+	require.NoError(t, d.DeleteExpiredSessions(now.Add(2*time.Hour)))
+	ok, _ = d.SessionValid("alt", now)
+	require.False(t, ok, "abgelaufene Sitzung aufgeräumt")
+	ok, _ = d.SessionValid("neu", now.Add(2*time.Hour))
+	require.True(t, ok, "gültige Sitzung bleibt")
+}
+
 func TestSettings(t *testing.T) {
 	d := openTest(t)
 	_, ok, err := d.GetSetting("k")

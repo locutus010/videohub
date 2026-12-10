@@ -117,6 +117,10 @@ func (s *Service) Login(password string) (string, error) {
 		return "", err
 	}
 	token := hex.EncodeToString(b)
+	// Bei jeder Anmeldung abgelaufene Sitzungen aufräumen; die Prüfung je Anfrage schreibt nicht.
+	if err := s.DB.DeleteExpiredSessions(s.now()); err != nil {
+		return "", err
+	}
 	if err := s.DB.CreateSession(token, s.now().Add(SessionLifetime)); err != nil {
 		return "", err
 	}
