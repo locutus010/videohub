@@ -1,0 +1,109 @@
+package preview
+
+import (
+	"context"
+	"image/jpeg"
+	"math/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/locutus010/videohub/internal/media"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var _ Maker = Generator{}
+
+func probe(t *testing.T, path string) media.Info {
+	t.Helper()
+	info, err := media.Probe(context.Background(), "ffprobe", path)
+	require.NoError(t, err)
+	return info
+}
+
+func TestGenerateSDR(t *testing.T) {
+	dir := t.TempDir()
+	src := media.MakeTestVideo(t, "ffmpeg", dir, "ein video #1 äö.mp4", media.TestVideoOpts{Seconds: 20, Width: 640, Height: 360, Audio: true})
+	out := filepath.Join(dir, "out", "v1")
+	g := Generator{FFmpeg: "ffmpeg", Threads: 2}
+	require.NoError(t, g.Generate(context.Background(), src, probe(t, src), out))
+
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	assert.ElementsMatch(t, []string{"thumb.jpg", "hover.mp4", "sprite.jpg", "sprite.vtt"}, names)
+
+	h := probe(t, filepath.Join(out, "hover.mp4"))
+	assert.InDelta(t, 6*0.75, h.Duration, 0.3)
+	assert.Equal(t, 320, h.Width)
+	assert.Equal(t, "", h.AudioCodec)
+
+	f, err := os.Open(filepath.Join(out, "thumb.jpg"))
+	require.NoError(t, err)
+	defer f.Close()
+	cfg, err := jpeg.DecodeConfig(f)
+	require.NoError(t, err)
+	assert.Equal(t, 480, cfg.Width)
+
+	vtt, _ := os.ReadFile(filepath.Join(out, "sprite.vtt"))
+	assert.True(t, strings.HasPrefix(string(vtt), "WEBVTT"))
+	sp := probe(t, filepath.Join(out, "sprite.jpg"))
+	assert.Equal(t, 160*10, sp.Width) // 10 Spalten, Rest schwarz aufgefüllt
+	assert.Equal(t, 90, sp.Height)
+}
+
+func TestGenerateHDR(t *testing.T) {
+	out, _ := exec.Command("ffmpeg", "-hide_banner", "-filters").Output()
+	if !strings.Contains(string(out), "zscale") {
+		t.Skip("ffmpeg ohne zscale")
+	}
+	dir := t.TempDir()
+	src := media.MakeTestVideo(t, "ffmpeg", dir, "hdr.mkv", media.TestVideoOpts{Seconds: 6, Width: 640, Height: 360, HDR: true})
+	info := probe(t, src)
+	require.NotEqual(t, media.HDRNone, info.HDR)
+	od := filepath.Join(dir, "o")
+	require.NoError(t, Generator{FFmpeg: "ffmpeg", Threads: 2}.Generate(context.Background(), src, info, od))
+
+	f, err := os.Open(filepath.Join(od, "thumb.jpg"))
+	require.NoError(t, err)
+	defer f.Close()
+	img, err := jpeg.Decode(f)
+	require.NoError(t, err)
+	b := img.Bounds()
+	var sum, n float64
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, _ := img.At(x, y).RGBA()
+			sum += float64(r+g+bl) / 3 / 257
+			n++
+		}
+	}
+	mean := sum / n
+	assert.Greater(t, mean, 40.0)
+	assert.Less(t, mean, 220.0)
+}
+
+func TestGenerateCorrupt(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg fehlt")
+	}
+	dir := t.TempDir()
+	junk := make([]byte, 5000)
+	rand.New(rand.NewSource(2)).Read(junk)
+	src := filepath.Join(dir, "kaputt.mp4")
+	require.NoError(t, os.WriteFile(src, junk, 0o644))
+	out := filepath.Join(dir, "o")
+	err := Generator{FFmpeg: "ffmpeg", Threads: 1}.Generate(context.Background(), src,
+		media.Info{Duration: 20, Width: 640, Height: 360}, out)
+	assert.Error(t, err)
+	entries, _ := os.ReadDir(out)
+	assert.Empty(t, entries)
+	err = Generator{FFmpeg: "ffmpeg"}.Generate(context.Background(), src, media.Info{}, out)
+	assert.Error(t, err)
+}

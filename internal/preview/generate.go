@@ -1,0 +1,151 @@
+package preview
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/locutus010/videohub/internal/media"
+)
+
+// Maker erzeugt alle Vorschaudateien eines Videos in outDir.
+type Maker interface {
+	Generate(ctx context.Context, src string, info media.Info, outDir string) error
+}
+
+// Generator erzeugt Vorschauen mit ffmpeg (nur Prozessor, keine Shell).
+type Generator struct {
+	FFmpeg  string
+	Threads int
+}
+
+var _ Maker = Generator{}
+
+func (g Generator) run(ctx context.Context, args ...string) error {
+	threads := g.Threads
+	if threads < 1 {
+		threads = 1
+	}
+	full := append([]string{"-nostdin", "-hide_banner", "-v", "error", "-y", "-threads", strconv.Itoa(threads)}, args...)
+	cmd := exec.CommandContext(ctx, g.FFmpeg, full...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("ffmpeg fehlgeschlagen: %s", msg)
+	}
+	return nil
+}
+
+// chain baut die Filterkette: ggf. entflechten, verkleinern, bei HDR danach tonemappen.
+func chain(info media.Info, scale string) string {
+	var f []string
+	if info.Interlaced {
+		f = append(f, "bwdif")
+	}
+	f = append(f, scale)
+	if info.HDR != media.HDRNone {
+		f = append(f, media.CPUTonemapFilter)
+	}
+	return strings.Join(f, ",")
+}
+
+func sec(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) }
+
+// Generate schreibt thumb.jpg, hover.mp4, sprite.jpg und sprite.vtt nach outDir.
+// Alles entsteht zuerst in outDir/.tmp-*, erst am Ende wird umbenannt.
+func (g Generator) Generate(ctx context.Context, src string, info media.Info, outDir string) (err error) {
+	if info.Duration <= 0 {
+		return errors.New("Laufzeit unbekannt, keine Vorschau möglich")
+	}
+	_, statErr := os.Stat(outDir)
+	created := os.IsNotExist(statErr)
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return fmt.Errorf("Vorschauordner anlegen: %w", err)
+	}
+	tmp, err := os.MkdirTemp(outDir, ".tmp-")
+	if err != nil {
+		return fmt.Errorf("Zwischenordner anlegen: %w", err)
+	}
+	defer func() {
+		os.RemoveAll(tmp)
+		if err != nil && created {
+			os.Remove(outDir) // gelingt nur, wenn leer
+		}
+	}()
+
+	if err = g.thumb(ctx, src, info, filepath.Join(tmp, "thumb.jpg")); err != nil {
+		return fmt.Errorf("Vorschaubild: %w", err)
+	}
+	if err = g.hover(ctx, src, info, tmp); err != nil {
+		return fmt.Errorf("Hover-Vorschau: %w", err)
+	}
+	if err = g.sprite(ctx, src, info, tmp); err != nil {
+		return fmt.Errorf("Spul-Leiste: %w", err)
+	}
+	for _, n := range []string{"hover.mp4", "sprite.jpg", "sprite.vtt", "thumb.jpg"} {
+		if err = os.Rename(filepath.Join(tmp, n), filepath.Join(outDir, n)); err != nil {
+			return fmt.Errorf("Datei %s übernehmen: %w", n, err)
+		}
+	}
+	return nil
+}
+
+func (g Generator) thumb(ctx context.Context, src string, info media.Info, dst string) error {
+	return g.run(ctx, "-ss", sec(info.Duration*0.2), "-i", src, "-an", "-frames:v", "1",
+		"-vf", chain(info, "scale=480:-2"), "-q:v", "3", dst)
+}
+
+func (g Generator) hover(ctx context.Context, src string, info media.Info, tmp string) error {
+	var list strings.Builder
+	for i, c := range HoverClips(info.Duration) {
+		name := fmt.Sprintf("clip%02d.mp4", i)
+		err := g.run(ctx, "-ss", sec(c.Start), "-i", src, "-t", sec(c.Length), "-an", "-sn",
+			"-vf", chain(info, "scale=320:-2")+",format=yuv420p",
+			"-c:v", "libx264", "-preset", "veryfast", "-crf", "28", filepath.Join(tmp, name))
+		if err != nil {
+			return err
+		}
+		list.WriteString("file '" + name + "'\n")
+	}
+	listPath := filepath.Join(tmp, "clips.txt")
+	if err := os.WriteFile(listPath, []byte(list.String()), 0o644); err != nil {
+		return err
+	}
+	return g.run(ctx, "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy",
+		"-movflags", "+faststart", filepath.Join(tmp, "hover.mp4"))
+}
+
+func (g Generator) sprite(ctx context.Context, src string, info media.Info, tmp string) error {
+	p := PlanSprite(info.Duration, info.Width, info.Height)
+	scale := fmt.Sprintf("scale=%d:%d", p.TileW, p.TileH)
+	for i := 0; i < p.Count; i++ {
+		t := float64(i)*p.Interval + p.Interval/2
+		if max := info.Duration * 0.98; t > max {
+			t = max
+		}
+		err := g.run(ctx, "-ss", sec(t), "-i", src, "-an", "-sn", "-frames:v", "1",
+			"-vf", chain(info, scale), "-q:v", "5", filepath.Join(tmp, fmt.Sprintf("tile%04d.jpg", i)))
+		if err != nil {
+			return err
+		}
+	}
+	err := g.run(ctx, "-framerate", "1", "-start_number", "0", "-i", filepath.Join(tmp, "tile%04d.jpg"),
+		"-vf", fmt.Sprintf("tile=%dx%d", p.Columns, p.Rows), "-frames:v", "1", "-q:v", "5", filepath.Join(tmp, "sprite.jpg"))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(tmp, "sprite.vtt"), []byte(SpriteVTT(p, info.Duration, "sprite.jpg")), 0o644)
+}
