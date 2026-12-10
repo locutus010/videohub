@@ -50,8 +50,9 @@ func MakeTestVideo(t testing.TB, ffmpeg, dir, name string, opts TestVideoOpts) s
 	switch {
 	case opts.HDR:
 		args = append(args, "-c:v", "libx265", "-pix_fmt", "yuv420p10le",
-			"-color_trc", "smpte2084", "-color_primaries", "bt2020", "-colorspace", "bt2020nc",
-			"-x265-params", "log-level=error")
+			// Nur über das x265-VUI: bei Jellyfin-ffmpeg 8 überschreiben die ffmpeg-Optionen
+			// -color_trc & Co. die x265-Werte mit "unbekannt", die Datei trüge keine HDR-Kennung.
+			"-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc")
 	case codec == "" || codec == "h264" || codec == "libx264":
 		args = append(args, "-c:v", "libx264", "-pix_fmt", "yuv420p")
 	case codec == "hevc" || codec == "libx265":

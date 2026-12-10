@@ -1,0 +1,46 @@
+# Betrieb aus dem fertigen Image — für Portainer und jeden Host, der nicht selbst baut.
+# Kein Quellcode nötig, Named Volume statt relativem Pfad (ein Portainer-Stack hat kein
+# sinnvolles Arbeitsverzeichnis).
+#
+# Voraussetzung: NVIDIA-Treiber und NVIDIA Container Toolkit auf dem Host (siehe README).
+services:
+  videohub:
+    # Feste Version statt 'latest': ein Stack, der beim nächsten Repull unangekündigt
+    # eine neue Version zieht, ist unberechenbar. Zum Aktualisieren die Marke hochsetzen.
+    image: ghcr.io/locutus010/videohub:0.1.0
+    restart: unless-stopped
+
+    ports:
+      # '-' statt ':-': ein leeres VH_PORT= ist ein Tippfehler und soll auffallen.
+      # Der Container lauscht auf VH_PORT (Vorgabe 8080); setzt man VH_PORT um,
+      # muss das Port-Mapping rechts mitgehen, deshalb steht es unten in environment.
+      - "${VH_PORT-8080}:${VH_PORT-8080}"
+
+    environment:
+      TZ: ${TZ-Europe/Berlin}
+      VH_PORT: ${VH_PORT-8080}
+      # Leer = Einrichtungsseite beim ersten Aufruf.
+      VH_PASSWORD: ${VH_PASSWORD-}
+      VH_SCAN_INTERVAL: ${VH_SCAN_INTERVAL-1h}
+      VH_PREVIEW_WORKERS: ${VH_PREVIEW_WORKERS-2}
+      # 'off' schaltet die GPU ab.
+      VH_GPU: ${VH_GPU-auto}
+
+    volumes:
+      - videohub-data:/data
+      # Je Wurzelordner eine Zeile. Der Name hinter /media/ ist der Anzeigename;
+      # ':ro' hält die Videos unveränderlich — Videohub schreibt dort nie.
+      - ${VH_MEDIA_FILME:-/srv/videos/filme}:/media/Filme:ro
+      # - ${VH_MEDIA_SERIEN:-/srv/videos/serien}:/media/Serien:ro
+
+    # Gibt dem Container die GPU (NVDEC/NVENC nur für 4K-HEVC-Wiedergabe).
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, video, compute, utility]
+
+volumes:
+  videohub-data:

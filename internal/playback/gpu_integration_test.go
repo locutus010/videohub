@@ -32,6 +32,17 @@ func gpuFFmpeg(t *testing.T) string {
 	return ff
 }
 
+// gpuFFprobe liefert ffprobe passend zu gpuFFmpeg: VH_FFPROBE, sonst Jellyfin-ffprobe, sonst PATH.
+func gpuFFprobe() string {
+	if fp := os.Getenv("VH_FFPROBE"); fp != "" {
+		return fp
+	}
+	if p := "/usr/lib/jellyfin-ffmpeg/ffprobe"; fileExists(p) {
+		return p
+	}
+	return "ffprobe"
+}
+
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func hasFilter(t *testing.T, ff, name string) bool {
@@ -52,12 +63,14 @@ func hasFilter(t *testing.T, ff, name string) bool {
 func make4KHEVC(t *testing.T, ff, pixFmt string, hdr bool) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "4k.mkv")
+	// HDR-Kennung über das x265-VUI; -color_trc & Co. würden sie bei neuem ffmpeg überschreiben.
+	x265 := "scenecut=0:log-level=error"
+	if hdr {
+		x265 += ":colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+	}
 	args := []string{"-v", "error", "-nostdin", "-y", "-f", "lavfi", "-i", "testsrc2=s=3840x2160:r=10:d=8",
 		"-f", "lavfi", "-i", "sine=frequency=440:d=8", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", pixFmt,
-		"-g", "20", "-keyint_min", "20", "-x265-params", "scenecut=0:log-level=error", "-c:a", "aac", "-shortest"}
-	if hdr {
-		args = append(args, "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc")
-	}
+		"-g", "20", "-keyint_min", "20", "-x265-params", x265, "-c:a", "aac", "-shortest"}
 	if out, err := exec.Command(ff, append(args, p)...).CombinedOutput(); err != nil {
 		t.Fatalf("Testvideo: %v\n%s", err, out)
 	}
@@ -66,7 +79,7 @@ func make4KHEVC(t *testing.T, ff, pixFmt string, hdr bool) string {
 
 func gpuSegmentRun(t *testing.T, ff, src string, info media.Info, d Decision) string {
 	t.Helper()
-	kf, err := Keyframes(context.Background(), "ffprobe", src)
+	kf, err := Keyframes(context.Background(), gpuFFprobe(), src)
 	if err != nil || len(kf) < 3 {
 		t.Fatalf("Keyframes: %v %v", kf, err)
 	}
@@ -78,7 +91,7 @@ func gpuSegmentRun(t *testing.T, ff, src string, info media.Info, d Decision) st
 
 func probeVideo(t *testing.T, path string) (codec, trc string) {
 	t.Helper()
-	out, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0",
+	out, err := exec.Command(gpuFFprobe(), "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "stream=codec_name,color_transfer", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		t.Fatal(err)

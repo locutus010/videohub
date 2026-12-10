@@ -1,0 +1,76 @@
+# Baut das Container-Image und legt es in der GitHub Container Registry ab.
+#
+# Ausgelöst durch eine veröffentlichte Release, nicht durch jeden Push: ein Image, das
+# niemand angefordert hat, will auch niemand aufräumen. 'workflow_dispatch' bleibt für
+# den Handbetrieb, wenn ein Build nachgeholt werden muss.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+env:
+  # Kleingeschrieben, weil die Registry keine Großbuchstaben im Namen annimmt.
+  IMAGE: ghcr.io/locutus010/videohub
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Ohne 'packages: write' darf der GITHUB_TOKEN nicht in die Registry schreiben.
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tests vor dem Push: es soll nichts veröffentlicht werden, was hier durchfällt.
+      # (Das Dockerfile führt dieselben Tests beim Bauen noch einmal aus.)
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # Die Go-Tests erzeugen ihre Testvideos mit ffmpeg.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npm --prefix web run build
+      - run: go test ./...
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Die Marken kommen aus dem Release-Tag: 'v0.1.0' wird zu '0.1.0', '0.1' und
+      # 'latest'. Bei 'workflow_dispatch' gibt es kein Tag; dann greift 'type=sha' und
+      # 'latest' bleibt unangetastet, damit ein Handlauf keine Release überschreibt.
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+          flavor: |
+            latest=${{ github.event_name == 'release' }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Nur amd64: Jellyfin-ffmpeg mit NVIDIA-Unterstützung und der Zielserver sind x86.
+          platforms: linux/amd64
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

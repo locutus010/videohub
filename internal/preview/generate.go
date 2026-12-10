@@ -152,6 +152,9 @@ func (g Generator) frame(ctx context.Context, src string, info media.Info, t flo
 	latest := math.Max(0, info.Duration-math.Min(0.5, info.Duration/2))
 	t = math.Max(0, math.Min(t, latest))
 	// Die 0 ist die letzte Rückfalloption: ein ungenaues Bild vom Anfang ist besser als keine Kachel.
+	// Neuere ffmpeg-Versionen (Jellyfin-ffmpeg 8) melden den Fall "hinter dem Ende" als
+	// Fehler statt mit leerer Ausgabe; auch dann wird früher erneut versucht.
+	var lastErr error
 	tries := []float64{t, math.Max(0, t-1), 0}
 	for i, at := range tries {
 		if i > 0 && at >= tries[i-1] {
@@ -160,11 +163,18 @@ func (g Generator) frame(ctx context.Context, src string, info media.Info, t flo
 		os.Remove(dst)
 		err := g.run(ctx, "-ss", sec(at), "-i", src, "-an", "-sn", "-frames:v", "1", "-vf", vf, "-q:v", quality, dst)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			lastErr = err
+			continue
 		}
 		if st, statErr := os.Stat(dst); statErr == nil && st.Size() > 0 {
 			return nil
 		}
+	}
+	if lastErr != nil {
+		return lastErr
 	}
 	return fmt.Errorf("ffmpeg lieferte kein Bild (Laufzeit %.3f s)", info.Duration)
 }
