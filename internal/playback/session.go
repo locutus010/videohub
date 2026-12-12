@@ -28,6 +28,14 @@ const (
 	segmentWait = 30 * time.Second
 	killGrace   = 3 * time.Second
 	pollEvery   = 100 * time.Millisecond
+
+	// maxAhead: so viele Segmente darf ffmpeg der letzten Anfrage voraus sein, dann wird
+	// er angehalten; ab resumeAhead läuft er weiter. keepBehind: so viele Segmente hinter
+	// der letzten Anfrage bleiben liegen, ältere werden gelöscht.
+	maxAhead    = 20
+	resumeAhead = 15
+	keepBehind  = 10
+	governEvery = 250 * time.Millisecond
 )
 
 var (
@@ -59,10 +67,11 @@ type Session struct {
 
 	lastUsed atomic.Int64 // Unix-Nanosekunden der letzten Anfrage
 
-	mu     sync.Mutex // schützt alles darunter
-	proc   *ffmpegRun
-	done   map[int]bool // fertige Segmente früherer, beendeter Läufe
-	closed bool
+	mu      sync.Mutex // schützt alles darunter
+	proc    *ffmpegRun
+	done    map[int]bool // fertige Segmente früherer, beendeter Läufe
+	lastReq int          // zuletzt angefragtes Segment (Wiedergabeposition)
+	closed  bool
 }
 
 // ffmpegRun ist ein ffmpeg-Prozess, der die Segmente ab from schreibt.
@@ -72,6 +81,9 @@ type ffmpegRun struct {
 	exited chan struct{} // wird nach Wait geschlossen
 	err    error         // gültig nach exited
 	stderr *bytes.Buffer
+	cur    int  // bekannter Schreibstand, nur aufsteigend (siehe writing)
+	pruned int  // Segmente dieses Laufs unter pruned sind bereits gelöscht
+	paused bool // per SIGSTOP angehalten
 }
 
 func (r *ffmpegRun) hasExited() bool {
@@ -245,6 +257,8 @@ func (m *Manager) segmentStep(s *Session, n int) (string, error) {
 	if s.closed {
 		return "", ErrNoSession
 	}
+	s.lastReq = n
+	s.govern()
 	if s.ready(n) {
 		return s.segPath(n), nil
 	}
@@ -257,7 +271,8 @@ func (m *Manager) segmentStep(s *Session, n int) (string, error) {
 			p.from, n, p.err, strings.TrimSpace(p.stderr.String()))
 	}
 	if p != nil && !p.hasExited() && n >= p.from {
-		if cur := s.writing(); n <= cur+lookahead {
+		// Liegt n hinter dem Schreibstand und ist nicht fertig, wurde es aufgeräumt: neu starten.
+		if cur := s.writing(); n >= cur && n <= cur+lookahead {
 			return "", nil
 		}
 	}
@@ -282,12 +297,67 @@ func (s *Session) ready(n int) bool {
 }
 
 // writing ist das Segment, das der laufende Prozess gerade schreibt (oder als Nächstes).
+// ffmpeg schreibt die Segmente der Reihe nach; der Stand wird daher nur fortgeschrieben.
 func (s *Session) writing() int {
-	cur := s.proc.from
-	for s.exists(cur + 1) {
-		cur++
+	p := s.proc
+	for s.exists(p.cur + 1) {
+		p.cur++
 	}
-	return cur
+	return p.cur
+}
+
+// govern hält ffmpeg an, wenn er der Wiedergabe mehr als maxAhead Segmente voraus ist,
+// lässt ihn ab resumeAhead weiterlaufen und löscht Segmente, die mehr als keepBehind
+// hinter der Wiedergabe liegen. So belegt eine Sitzung nur wenige Segmente auf der Platte.
+// Aufruf mit s.mu.
+func (s *Session) govern() {
+	limit := s.lastReq - keepBehind
+	for k := range s.done {
+		if k < limit {
+			_ = os.Remove(s.segPath(k))
+			delete(s.done, k)
+		}
+	}
+	p := s.proc
+	if p == nil {
+		return
+	}
+	cur := s.writing()
+	for k := max(p.pruned, p.from); k < min(limit, cur); k++ {
+		_ = os.Remove(s.segPath(k))
+		p.pruned = k + 1
+	}
+	if p.hasExited() {
+		return
+	}
+	switch {
+	case !p.paused && cur > s.lastReq+maxAhead:
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGSTOP)
+		p.paused = true
+	case p.paused && cur <= s.lastReq+resumeAhead:
+		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGCONT)
+		p.paused = false
+	}
+}
+
+// governLoop ruft govern regelmäßig auf, solange r der laufende Prozess der Sitzung ist.
+func (s *Session) governLoop(r *ffmpegRun) {
+	t := time.NewTicker(governEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.exited:
+			return
+		case <-t.C:
+		}
+		s.mu.Lock()
+		if s.closed || s.proc != r {
+			s.mu.Unlock()
+			return
+		}
+		s.govern()
+		s.mu.Unlock()
+	}
 }
 
 // restart beendet den laufenden ffmpeg und startet ihn ab Segment from neu.
@@ -303,7 +373,7 @@ func (m *Manager) restart(s *Session, from int) error {
 	}
 	cmd := exec.Command(m.FFmpeg, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	r := &ffmpegRun{cmd: cmd, from: from, exited: make(chan struct{}), stderr: &bytes.Buffer{}}
+	r := &ffmpegRun{cmd: cmd, from: from, cur: from, pruned: from, exited: make(chan struct{}), stderr: &bytes.Buffer{}}
 	cmd.Stderr = &limitedWriter{buf: r.stderr, max: 4096}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("ffmpeg starten: %w", err)
@@ -313,6 +383,7 @@ func (m *Manager) restart(s *Session, from int) error {
 		close(r.exited)
 	}()
 	s.proc = r
+	go s.governLoop(r)
 	m.logger().Debug("ffmpeg gestartet", "sitzung", s.ID, "ab", from, "pid", cmd.Process.Pid)
 	return nil
 }
@@ -328,8 +399,11 @@ func (s *Session) stopProc() {
 	if !clean {
 		killGroup(p)
 	}
-	k := p.from
-	for ; k < len(s.Starts) && s.exists(k); k++ {
+	// Ab pruned (davor ist aufgeräumt) bis zum letzten geschriebenen Segment.
+	for k, cur := max(p.pruned, p.from), s.writing(); k <= cur && k < len(s.Starts); k++ {
+		if !s.exists(k) {
+			continue
+		}
 		if clean || s.exists(k+1) {
 			s.done[k] = true
 		} else {
@@ -346,6 +420,7 @@ func killGroup(p *ffmpegRun) {
 	}
 	pgid := p.cmd.Process.Pid
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	_ = syscall.Kill(-pgid, syscall.SIGCONT) // ein angehaltener Prozess verarbeitet SIGTERM erst danach
 	select {
 	case <-p.exited:
 		return
