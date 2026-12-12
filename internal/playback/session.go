@@ -249,8 +249,10 @@ func (m *Manager) segmentStep(s *Session, n int) (string, error) {
 		return s.segPath(n), nil
 	}
 	p := s.proc
-	if p != nil && p.from <= n && p.hasExited() {
-		// Der Lauf hat n abgedeckt und ist vorbei, ohne n zu liefern.
+	if p != nil && p.from == n && p.hasExited() {
+		// Ein Lauf genau ab n ist vorbei, ohne n zu liefern: ein weiterer Neustart an
+		// derselben Stelle hilft nicht. Liegt n anderswo (etwa hinter der Stelle, an der
+		// ein früherer Lauf scheiterte), wird unten ab n neu gestartet.
 		return "", fmt.Errorf("ffmpeg (ab Segment %d) beendet ohne Segment %d: %v: %s",
 			p.from, n, p.err, strings.TrimSpace(p.stderr.String()))
 	}

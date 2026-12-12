@@ -315,3 +315,41 @@ func TestConcurrentStartsLeaveOneSession(t *testing.T) {
 		t.Errorf("%d Sitzungsordner, erwartet 1", len(dirs))
 	}
 }
+
+// failingFFmpeg schreibt Segment-Attrappen: ab 0 bricht es nach Segment 2 mit Fehler ab,
+// ab 2 scheitert es sofort, sonst liefert es zwei Segmente und endet sauber.
+const failingFFmpeg = `prev=
+for a; do
+	[ "$prev" = "-segment_start_number" ] && n=$a
+	prev=$a
+	last=$a
+done
+dir=$(dirname "$last")
+case $n in
+0) for i in 0 1 2; do echo x > "$dir/$i.ts"; done; exit 1 ;;
+2) exit 1 ;;
+*) echo x > "$dir/$n.ts"; echo x > "$dir/$((n+1)).ts"; exit 0 ;;
+esac
+`
+
+func TestSeekAfterFailedRunRestarts(t *testing.T) {
+	src, v := makeLongVideo(t)
+	m := newManager(t)
+	m.FFmpeg = fakeFFmpeg(t, failingFFmpeg)
+	s, err := m.Start(context.Background(), v, src, cpuTranscode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Starts) < 8 {
+		t.Fatalf("zu wenige Segmente: %d", len(s.Starts))
+	}
+	mustSegment(t, m, s.ID, 0)
+	// Der Lauf ab 0 ist bei Segment 2 gescheitert. Spulen dahinter startet neu.
+	mustSegment(t, m, s.ID, 5)
+	// Fertige Segmente des gescheiterten Laufs bleiben abrufbar.
+	mustSegment(t, m, s.ID, 1)
+	// Scheitert ein Neustart genau am angefragten Segment, kommt ein Fehler statt endloser Neustarts.
+	if _, err := m.Segment(context.Background(), s.ID, 2); err == nil {
+		t.Fatal("Fehler für dauerhaft kaputtes Segment 2 erwartet")
+	}
+}
