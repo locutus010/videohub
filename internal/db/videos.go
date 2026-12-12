@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/locutus010/videohub/internal/media"
@@ -229,6 +230,59 @@ func (d *DB) MarkMissingExcept(root string, seen map[int64]bool) (int, error) {
 		}
 	}
 	return len(ids), tx.Commit()
+}
+
+// IDsUnder liefert die IDs der nicht fehlenden Videos eines Wurzelordners, deren relativer
+// Pfad gleich prefix ist oder darunter liegt; ein leerer prefix umfasst den ganzen Ordner.
+func (d *DB) IDsUnder(root, prefix string) ([]int64, error) {
+	rows, err := d.sql.Query(`SELECT id FROM videos WHERE root = ? AND missing = 0
+		AND (? = '' OR rel_path = ? OR substr(rel_path, 1, length(?) + 1) = ? || '/')`,
+		root, prefix, prefix, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// Roots liefert alle Wurzelordner mit nicht fehlenden Videos, sortiert.
+func (d *DB) Roots() ([]string, error) {
+	rows, err := d.sql.Query("SELECT DISTINCT root FROM videos WHERE missing = 0 ORDER BY root")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var roots []string
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			return nil, err
+		}
+		roots = append(roots, r)
+	}
+	return roots, rows.Err()
+}
+
+// PresentByFingerprintIn findet ein nicht fehlendes Video mit gleichem Fingerabdruck in
+// einem der angegebenen Wurzelordner.
+func (d *DB) PresentByFingerprintIn(fp string, roots []string) (Video, bool, error) {
+	if fp == "" || len(roots) == 0 {
+		return Video{}, false, nil
+	}
+	args := []any{fp}
+	for _, r := range roots {
+		args = append(args, r)
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(roots)), ",")
+	return d.findOne("missing = 0 AND fingerprint = ? AND root IN ("+marks+") ORDER BY id", args...)
 }
 
 // CountByRoot zählt die nicht fehlenden Videos eines Wurzelordners.

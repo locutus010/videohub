@@ -286,3 +286,67 @@ func TestLoopCallsOnDoneAfterEachRun(t *testing.T) {
 	trigger <- struct{}{}
 	require.Eventually(t, func() bool { return n.Load() == 2 }, 10*time.Second, 20*time.Millisecond)
 }
+
+func TestScanUnreadableSubdirKeepsVideos(t *testing.T) {
+	s, root := newScanner(t)
+	mk(t, root, "Filme/a.mp4", media.TestVideoOpts{})
+	mk(t, root, "Filme/Sub/b.mp4", media.TestVideoOpts{Seconds: 3})
+	mk(t, root, "Filme/Sub/tief/c.mp4", media.TestVideoOpts{Seconds: 4})
+	mk(t, root, "Filme/Subway/d.mp4", media.TestVideoOpts{Seconds: 5}) // gleicher Präfix, lesbar
+	run(t, s)
+
+	sub := filepath.Join(root, "Filme", "Sub")
+	require.NoError(t, os.Chmod(sub, 0o000))
+	t.Cleanup(func() { os.Chmod(sub, 0o755) })
+	if _, err := os.ReadDir(sub); err == nil {
+		t.Skip("Ordner trotz Modus 000 lesbar (root?)")
+	}
+	require.NoError(t, os.Remove(filepath.Join(root, "Filme", "Subway", "d.mp4")))
+
+	r := run(t, s)
+	assert.Equal(t, 1, r.Errors)
+	assert.Equal(t, 1, r.Missing, "nur das wirklich gelöschte d.mp4")
+	for _, rel := range []string{"Sub/b.mp4", "Sub/tief/c.mp4"} {
+		v, ok, _ := s.DB.VideoByPath("Filme", rel)
+		require.True(t, ok)
+		assert.False(t, v.Missing, rel)
+	}
+	d, _, _ := s.DB.VideoByPath("Filme", "Subway/d.mp4")
+	assert.True(t, d.Missing)
+}
+
+func TestScanRenamedRootMovesVideos(t *testing.T) {
+	s, root := newScanner(t)
+	mk(t, root, "Filme/a.mp4", media.TestVideoOpts{})
+	mk(t, root, "Filme/x/b.mp4", media.TestVideoOpts{Seconds: 3})
+	run(t, s)
+	before, _, _ := s.DB.VideoByPath("Filme", "x/b.mp4")
+
+	require.NoError(t, os.Rename(filepath.Join(root, "Filme"), filepath.Join(root, "Movies")))
+	r := run(t, s)
+	assert.Equal(t, 2, r.Moved)
+	assert.Equal(t, 0, r.Added)
+	assert.Equal(t, 0, r.Missing)
+	assert.Empty(t, r.SkippedRoots)
+	after, ok, _ := s.DB.VideoByPath("Movies", "x/b.mp4")
+	require.True(t, ok)
+	assert.Equal(t, before.ID, after.ID)
+	n, err := s.DB.CountByRoot("Filme")
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+}
+
+func TestScanVanishedRootBrake(t *testing.T) {
+	s, root := newScanner(t)
+	mk(t, root, "Filme/a.mp4", media.TestVideoOpts{})
+	mk(t, root, "Serien/c.mp4", media.TestVideoOpts{Seconds: 3})
+	run(t, s)
+	require.NoError(t, os.RemoveAll(filepath.Join(root, "Serien")))
+
+	r := run(t, s)
+	assert.Equal(t, 0, r.Missing)
+	assert.Equal(t, []string{"Serien"}, r.SkippedRoots)
+	v, ok, _ := s.DB.VideoByPath("Serien", "c.mp4")
+	require.True(t, ok)
+	assert.False(t, v.Missing)
+}

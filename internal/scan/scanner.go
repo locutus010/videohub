@@ -114,6 +114,9 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 
 	seen := map[string]map[int64]bool{}
 	found := map[string]int{}
+	// unreadable: Pfade (relativ zum Wurzelordner, "" = ganzer Ordner), die nicht gelesen
+	// werden konnten; Videos darunter werden nicht als fehlend markiert.
+	unreadable := map[string][]string{}
 	var fresh []newFile
 
 	// Phase 1: bekannte Dateien abgleichen, neue sammeln.
@@ -127,6 +130,11 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 			if werr != nil {
 				log.Warn("Eintrag nicht lesbar", "pfad", p, "fehler", werr)
 				res.Errors++
+				rel, _ := filepath.Rel(base, p)
+				if rel = filepath.ToSlash(rel); rel == "." {
+					rel = ""
+				}
+				unreadable[root] = append(unreadable[root], rel)
 				if d != nil && d.IsDir() {
 					return fs.SkipDir
 				}
@@ -190,6 +198,23 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 		}
 	}
 
+	// Wurzelordner, die nur noch in der Datenbank stehen (umbenannt oder nicht eingehängt):
+	// ihre Videos werden nie als fehlend markiert, dürfen aber per Fingerabdruck umziehen.
+	onDisk := map[string]bool{}
+	for _, root := range roots {
+		onDisk[root] = true
+	}
+	dbRoots, err := s.DB.Roots()
+	if err != nil {
+		return res, fmt.Errorf("Datenbank: %w", err)
+	}
+	var vanished []string
+	for _, root := range dbRoots {
+		if !onDisk[root] {
+			vanished = append(vanished, root)
+		}
+	}
+
 	// Vor dem Markieren: welche passenden Videos waren schon in einem früheren Lauf fehlend?
 	// Sie zählen in diesem Lauf nicht zu den neu fehlenden.
 	alreadyMissing := map[int64]bool{}
@@ -221,13 +246,21 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 				continue
 			}
 		}
+		for _, prefix := range unreadable[root] {
+			ids, err := s.DB.IDsUnder(root, prefix)
+			if err != nil {
+				return res, fmt.Errorf("Datenbank: %w", err)
+			}
+			for _, id := range ids {
+				seen[root][id] = true
+			}
+		}
 		n, err := s.DB.MarkMissingExcept(root, seen[root])
 		if err != nil {
 			return res, fmt.Errorf("Datenbank: %w", err)
 		}
 		marked += n
 	}
-	sort.Strings(res.SkippedRoots)
 
 	// Phase 3: neue Pfade; erst jetzt sind verschobene Videos als fehlend bekannt.
 	for _, f := range fresh {
@@ -238,14 +271,22 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 			if old, ok, err := s.DB.MissingByFingerprint(f.fp); err != nil {
 				return res, fmt.Errorf("Datenbank: %w", err)
 			} else if ok {
-				if err := s.DB.MoveVideo(old.ID, f.root, f.rel); err != nil {
-					return res, fmt.Errorf("Datenbank: %w", err)
+				if err := s.move(old, f); err != nil {
+					return res, err
 				}
-				log.Info("Video verschoben", "von", old.Root+"/"+old.RelPath, "nach", f.root+"/"+f.rel)
 				res.Moved++
 				if !alreadyMissing[old.ID] {
 					marked-- // in diesem Lauf als fehlend markiert und gleich wieder gefunden
 				}
+				continue
+			}
+			if old, ok, err := s.DB.PresentByFingerprintIn(f.fp, vanished); err != nil {
+				return res, fmt.Errorf("Datenbank: %w", err)
+			} else if ok {
+				if err := s.move(old, f); err != nil {
+					return res, err
+				}
+				res.Moved++
 				continue
 			}
 		}
@@ -269,10 +310,30 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 		}
 		res.Added++
 	}
+	for _, root := range vanished {
+		n, err := s.DB.CountByRoot(root)
+		if err != nil {
+			return res, fmt.Errorf("Datenbank: %w", err)
+		}
+		if n > 0 {
+			log.Warn(fmt.Sprintf("Wurzelordner %q fehlt – umbenannt oder nicht eingehängt? Videos bleiben erhalten", root), "wurzel", root, "videos", n)
+			res.SkippedRoots = append(res.SkippedRoots, root)
+		}
+	}
+	sort.Strings(res.SkippedRoots)
 	res.Missing = marked
 	log.Info("Scan abgeschlossen", "neu", res.Added, "geändert", res.Updated, "verschoben", res.Moved,
 		"fehlend", res.Missing, "fehler", res.Errors, "übersprungen", res.SkippedRoots)
 	return res, nil
+}
+
+// move setzt ein bekanntes Video auf den Pfad der neu gefundenen Datei.
+func (s *Scanner) move(old db.Video, f newFile) error {
+	if err := s.DB.MoveVideo(old.ID, f.root, f.rel); err != nil {
+		return fmt.Errorf("Datenbank: %w", err)
+	}
+	s.logger().Info("Video verschoben", "von", old.Root+"/"+old.RelPath, "nach", f.root+"/"+f.rel)
+	return nil
 }
 
 // fingerprint bildet den Fingerabdruck; bei Fehler ist er leer und der Text gesetzt.
