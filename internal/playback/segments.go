@@ -15,19 +15,37 @@ import (
 // SegmentTarget ist die Ziellänge eines HLS-Segments in Sekunden.
 const SegmentTarget = 6.0
 
-// Keyframes liefert die Zeitpunkte aller Schlüsselbilder des ersten Videostroms, aufsteigend,
-// relativ zur Container-Startzeit.
+// Keyframes liefert Zeitpunkte von Schlüsselbildern des ersten Videostroms, aufsteigend,
+// relativ zur Container-Startzeit. Wo der Container einen Index hat (MKV, MP4), springt
+// ffprobe etwa alle SegmentTarget/2 Sekunden über den Index und liest nur je ein Paket:
+// das liefert nicht alle, aber genügend Schlüsselbilder, ohne die Datei ganz zu lesen.
+// Ohne verlässlichen Index (TS, MPG, …) werden alle Pakete durchgegangen.
 func Keyframes(ctx context.Context, ffprobe, path string) ([]float64, error) {
-	startOut, err := exec.CommandContext(ctx, ffprobe, "-v", "error",
-		"-show_entries", "format=start_time", "-of", "csv=p=0", path).Output()
+	formatOut, err := exec.CommandContext(ctx, ffprobe, "-v", "error",
+		"-show_entries", "format=start_time,duration", "-of", "default=nw=1", path).Output()
 	if err != nil {
 		return nil, fmt.Errorf("Startzeit lesen: %w", err)
 	}
+	var startTime, duration float64
+	for _, line := range strings.Split(string(formatOut), "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+		f, _ := strconv.ParseFloat(v, 64)
+		switch k {
+		case "start_time":
+			startTime = f
+		case "duration":
+			duration = f
+		}
+	}
 	// ffmpeg rechnet -ss und Segmentzeiten relativ zur Container-Startzeit.
 	// Negative Startzeiten (Audio-Vorlauf) verschiebt ffmpeg nicht, nur positive.
-	startTime, _ := strconv.ParseFloat(strings.TrimSpace(string(startOut)), 64)
 	startTime = math.Max(startTime, 0)
-	// Nur Paket-Kopfdaten lesen, nichts dekodieren: auch bei langen 4K-Dateien schnell.
+	if kf, ok := sampledKeyframes(ctx, ffprobe, path, startTime, duration); ok {
+		return kf, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0",
 		"-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path).Output()
 	if err != nil {
@@ -36,8 +54,47 @@ func Keyframes(ctx context.Context, ffprobe, path string) ([]float64, error) {
 	return parseKeyframePackets(out, startTime), nil
 }
 
+// sampledKeyframes springt über den Container-Index an Punkte im Abstand SegmentTarget/2
+// und liest dort je ein Videopaket. ok ist false, wenn ein Sprung nicht auf einem
+// Schlüsselbild landete (kein verlässlicher Index) oder ffprobe scheiterte.
+func sampledKeyframes(ctx context.Context, ffprobe, path string, startTime, duration float64) ([]float64, bool) {
+	if duration <= 0 {
+		return nil, false
+	}
+	var iv strings.Builder
+	for t := 0.0; t < duration; t += SegmentTarget / 2 {
+		if iv.Len() > 0 {
+			iv.WriteByte(',')
+		}
+		// Positionen sind absolute Zeitstempel; "%+#1" liest ab dort ein Paket.
+		iv.WriteString(strconv.FormatFloat(startTime+t, 'f', 3, 64) + "%+#1")
+	}
+	out, err := exec.CommandContext(ctx, ffprobe, "-v", "error", "-select_streams", "v:0",
+		"-read_intervals", iv.String(), "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return nil, false
+	}
+	lines := 0
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		l := strings.TrimSpace(sc.Text())
+		if l == "" {
+			continue
+		}
+		_, flags, _ := strings.Cut(l, ",")
+		if !strings.Contains(flags, "K") {
+			return nil, false
+		}
+		lines++
+	}
+	if lines == 0 {
+		return nil, false
+	}
+	return parseKeyframePackets(out, startTime), true
+}
+
 // parseKeyframePackets liest Zeilen "pts_time,flags" (Dekodierreihenfolge) und liefert die
-// Zeitpunkte der Schlüsselbild-Pakete aufsteigend, relativ zu startTime. Liegt ein
+// Zeitpunkte der Schlüsselbild-Pakete aufsteigend und ohne Doppelte, relativ zu startTime. Liegt ein
 // Schlüsselbild vor startTime, zählt das erste davon als 0, die übrigen davor entfallen.
 func parseKeyframePackets(out []byte, startTime float64) []float64 {
 	var pts []float64
@@ -62,6 +119,9 @@ func parseKeyframePackets(out []byte, startTime float64) []float64 {
 				continue
 			}
 			v = 0
+		}
+		if len(kf) > 0 && v <= kf[len(kf)-1] {
+			continue
 		}
 		kf = append(kf, v)
 	}
