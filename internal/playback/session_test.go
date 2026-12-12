@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -274,5 +275,43 @@ func TestSessionIDsRandom(t *testing.T) {
 			t.Fatalf("ID nicht hexadezimal: %q", id)
 		}
 		seen[id] = true
+	}
+}
+
+func TestConcurrentStartsLeaveOneSession(t *testing.T) {
+	src := makeGOPVideo(t, t.TempDir(), "mkv")
+	v := probed(t, src)
+	m := newManager(t)
+	// Ein langsames ffprobe öffnet das Zeitfenster zwischen StopAll und dem Eintragen.
+	fake := filepath.Join(t.TempDir(), "ffprobe")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nsleep 0.5\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.FFprobe = fake
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := m.Start(context.Background(), v, src, Decision{Mode: ModeRemux}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	m.mu.Lock()
+	n := len(m.sessions)
+	m.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d Sitzungen, erwartet 1", n)
+	}
+	dirs, err := os.ReadDir(m.TmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirs) != 1 {
+		t.Errorf("%d Sitzungsordner, erwartet 1", len(dirs))
 	}
 }

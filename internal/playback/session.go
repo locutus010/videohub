@@ -42,6 +42,7 @@ type Manager struct {
 	IdleTimeout             time.Duration // Sitzungen ohne Anfrage so lange werden beendet
 	Log                     *slog.Logger
 
+	startMu  sync.Mutex // reiht Start-Aufrufe hintereinander: nie zwei Sitzungen gleichzeitig
 	mu       sync.Mutex
 	sessions map[string]*Session
 }
@@ -148,6 +149,8 @@ func (m *Manager) Start(ctx context.Context, v db.Video, absPath string, d Decis
 	if d.Mode != ModeRemux && d.Mode != ModeTranscode {
 		return nil, fmt.Errorf("Abspielart %q braucht keine Sitzung", d.Mode)
 	}
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
 	m.StopAll()
 
 	var kf []float64
