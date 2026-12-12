@@ -29,6 +29,7 @@ var (
 	ErrAlreadySetup  = errors.New("Passwort ist bereits eingerichtet")
 	ErrTooShort      = errors.New("Passwort ist zu kurz (mindestens 6 Zeichen)")
 	ErrWrongPassword = errors.New("Falsches Passwort")
+	ErrBusy          = errors.New("Anmeldung wird gerade geprüft – bitte kurz warten")
 )
 
 // Service prüft Passwort und verwaltet Sitzungen.
@@ -37,6 +38,7 @@ type Service struct {
 	Now   func() time.Time
 	Sleep func(time.Duration)
 
+	checkMu  sync.Mutex // hält eine Passwortprüfung samt Strafpause; nie zwei gleichzeitig
 	mu       sync.Mutex
 	failures int
 }
@@ -94,8 +96,14 @@ func (s *Service) Setup(password string) error {
 }
 
 // Login prüft das Passwort und legt eine Sitzung an. Bei einem Fehlversuch wird
-// die Antwort um min(Fehlversuche in Folge, 5) Sekunden verzögert.
+// die Antwort um min(Fehlversuche in Folge, 5) Sekunden verzögert. Es läuft immer nur
+// eine Prüfung samt Verzögerung; weitere Anfragen währenddessen erhalten ErrBusy, damit
+// parallele Anfragen die Verzögerung nicht umgehen.
 func (s *Service) Login(password string) (string, error) {
+	if !s.checkMu.TryLock() {
+		return "", ErrBusy
+	}
+	defer s.checkMu.Unlock()
 	hash, ok, err := s.DB.GetSetting(settingKey)
 	if err != nil {
 		return "", err

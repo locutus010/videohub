@@ -54,6 +54,10 @@ func registerAuthRoutes(mux *http.ServeMux, a *auth.Service) {
 		case errors.Is(err, auth.ErrWrongPassword):
 			writeError(w, http.StatusUnauthorized, err.Error())
 			return
+		case errors.Is(err, auth.ErrBusy):
+			w.Header().Set("Retry-After", "5")
+			writeError(w, http.StatusTooManyRequests, err.Error())
+			return
 		case err != nil:
 			writeError(w, http.StatusInternalServerError, "Interner Fehler")
 			return

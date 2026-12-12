@@ -75,3 +75,23 @@ func TestUnknownAPIPathsStayProtectedNotHTML(t *testing.T) {
 	assert.NotContains(t, rec.Header().Get("Content-Type"), "text/html")
 	assert.NotContains(t, rec.Body.String(), "<html")
 }
+
+func TestLoginBusyIs429(t *testing.T) {
+	d, err := db.Open(filepath.Join(t.TempDir(), "t.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { d.Close() })
+	sleeping := make(chan struct{})
+	release := make(chan struct{})
+	svc := &auth.Service{DB: d, Sleep: func(time.Duration) { close(sleeping); <-release }}
+	require.NoError(t, svc.Setup("geheim1"))
+	h := api.NewRouter(api.Deps{Auth: svc})
+
+	done := make(chan int)
+	go func() { done <- do(h, "POST", "/api/login", `{"password":"falsch"}`, nil).Code }()
+	<-sleeping
+	rec := do(h, "POST", "/api/login", `{"password":"geheim1"}`, nil)
+	assert.Equal(t, 429, rec.Code)
+	assert.Contains(t, rec.Body.String(), "warten")
+	close(release)
+	assert.Equal(t, 401, <-done)
+}

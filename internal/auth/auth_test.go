@@ -114,3 +114,26 @@ func TestLoginSweepsExpiredSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, ok, "abgelaufene Sitzung beim Anmelden entfernt")
 }
+
+func TestLoginRejectsWhileCheckRunning(t *testing.T) {
+	s, _ := newService(t)
+	require.NoError(t, s.Setup("geheim1"))
+	sleeping := make(chan struct{})
+	release := make(chan struct{})
+	s.Sleep = func(time.Duration) { close(sleeping); <-release }
+
+	done := make(chan error)
+	go func() { _, err := s.Login("falsch"); done <- err }()
+	<-sleeping
+
+	// Während der Strafpause wird kein weiteres Passwort geprüft – auch das richtige nicht.
+	_, err := s.Login("falsch2")
+	assert.ErrorIs(t, err, auth.ErrBusy)
+	_, err = s.Login("geheim1")
+	assert.ErrorIs(t, err, auth.ErrBusy)
+
+	close(release)
+	assert.ErrorIs(t, <-done, auth.ErrWrongPassword)
+	_, err = s.Login("geheim1")
+	assert.NoError(t, err)
+}
