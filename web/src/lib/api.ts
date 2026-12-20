@@ -50,7 +50,7 @@ export async function whenWritesSettled(): Promise<void> {
   await Promise.allSettled([...writes]);
 }
 
-type RequestOpts = { auth?: boolean; keepalive?: boolean };
+type RequestOpts = { auth?: boolean; keepalive?: boolean; timeoutMs?: number };
 
 function request<T>(method: string, path: string, body?: unknown, opts: RequestOpts = {}): Promise<T> {
   const p = send<T>(method, path, body, opts);
@@ -69,6 +69,7 @@ async function send<T>(method: string, path: string, body: unknown, opts: Reques
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     keepalive: opts.keepalive,
+    signal: opts.timeoutMs === undefined ? undefined : AbortSignal.timeout(opts.timeoutMs),
   });
   if (res.status === 401 && opts.auth !== false) listeners.forEach((fn) => fn());
   if (!res.ok) {
@@ -116,6 +117,7 @@ export const saveProgress = (id: number, position: number, duration: number) =>
 export const getTags = () => request<TagCount[]>('GET', '/api/tags');
 export const getStatus = () => request<Status>('GET', '/api/status');
 export const triggerScan = () => request<void>('POST', '/api/scan');
-export const play = (id: number, caps: Partial<Caps>, force?: 'original' | 'sdr') =>
-  request<PlayResponse>('POST', `/api/play/${id}`, { caps, force: force ?? '' });
+/** Antwortet der Server nicht binnen `timeoutMs`, schlägt die Anfrage mit einem `TimeoutError` fehl. */
+export const play = (id: number, caps: Partial<Caps>, force?: 'original' | 'sdr', timeoutMs?: number) =>
+  request<PlayResponse>('POST', `/api/play/${id}`, { caps, force: force ?? '' }, { timeoutMs });
 export const stopPlay = (session: string) => request<void>('DELETE', `/api/play/${encodeURIComponent(session)}`);

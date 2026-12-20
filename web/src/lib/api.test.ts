@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import { getFolders, getVideo, listVideos, onUnauthorized, login, patchVideo, saveProgress, whenWritesSettled } from './api';
+import { getFolders, getVideo, listVideos, onUnauthorized, login, patchVideo, play, saveProgress, whenWritesSettled } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -60,4 +60,11 @@ test('saveProgress survives closing the tab (keepalive)', async () => {
   expect(init).toMatchObject({ method: 'POST', keepalive: true, body: '{"position":12.5,"duration":100}' });
   await getVideo(3).catch(() => {});
   expect((f.mock.calls as unknown as [string, RequestInit][])[1][1].keepalive).toBeFalsy();
+});
+
+test('play gives up when the server never answers', async () => {
+  vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise((_, reject) => {
+    init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+  })));
+  await expect(play(1, {}, undefined, 20)).rejects.toMatchObject({ name: 'TimeoutError' });
 });

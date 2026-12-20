@@ -7,7 +7,8 @@
   import { detectCaps } from '../lib/caps';
   import { createProgressSaver } from '../lib/progress';
   import { optimisticField } from '../lib/optimistic';
-  import { createRecovery, resumePosition, startPosition } from '../lib/recovery';
+  import { createRecovery, playTimeout, resumePosition, retryDelay, startPosition } from '../lib/recovery';
+  import { createStallDetector } from '../lib/stall';
   import { showToast } from '../lib/toast';
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
@@ -45,6 +46,9 @@
   let pendingSeek: number | null = null; // Position, an der nach dem Laden fortgesetzt wird
   let resumePlaying = false;
   let wantsPlaying = false; // letzte Absicht des Nutzers (play/pause)
+  let awaitingMetadata = false; // neue Quelle gesetzt, aber noch nichts davon angekommen
+  let directLoads = 0;
+  let timeouts = 0; // Anforderungen in Folge, auf die der Server nicht rechtzeitig geantwortet hat
   const recovery = createRecovery();
   const opener = document.activeElement as HTMLElement | null;
 
@@ -75,16 +79,26 @@
       await tick(); // Player-Elemente rendern
       saver.bind(sample, v.position);
       wantsPlaying = true; // Öffnen heißt abspielen – auch wenn die erste Quelle gleich ausfällt
-      await load(startPosition(v), true);
-    } catch {
-      if (!closed) loadError = 'Das Video kann nicht abgespielt werden.';
+      const at = startPosition(v);
+      pendingSeek = at > 0 ? at : null; // gilt auch für einen neuen Versuch, falls die Anforderung hängt
+      await load(at, true);
+    } catch (e) {
+      if (closed) return;
+      if (media && isTimeout(e)) sourceFailed();
+      else loadError = 'Das Video kann nicht abgespielt werden.';
     }
   });
 
+  const isTimeout = (e: unknown) => e instanceof DOMException && e.name === 'TimeoutError';
+
   /** Fordert (erneut) eine Abspielquelle an und setzt bei `at` fort. */
-  async function load(at: number, autoplay: boolean) {
+  async function load(at: number, autoplay: boolean, timeoutMs = playTimeout(timeouts)) {
     const seq = ++loadSeq;
-    const r = await play(id, detectCaps(), force);
+    const r = await play(id, detectCaps(), force, timeoutMs).catch((e) => {
+      if (isTimeout(e)) timeouts++;
+      throw e;
+    });
+    timeouts = 0;
     if (closed || seq !== loadSeq) {
       if (closed && r.session) stopPlay(r.session).catch(() => {});
       return;
@@ -95,11 +109,14 @@
     if (!media) return;
     pendingSeek = at > 0 ? at : null;
     resumePlaying = autoplay;
+    awaitingMetadata = true;
     // Direkt: Datei; sonst HLS über hls.js. `type` wählt nur den Weg, die Datei-URL hat keine Endung.
     // `startPosition` lässt hls.js gleich beim Ziel laden statt erst Segment 0 anzufordern
     // (bei einer Umwandlung spart das einen ffmpeg-Start).
+    // Die Datei-URL ist immer gleich; der Player lädt aber nur bei geänderter URL neu, und der
+    // Browser soll nicht auf der alten, womöglich toten Verbindung weiterwarten. Daher die Nummer.
     media.source = r.mode === 'direct'
-      ? { src: r.url, type: 'video/mp4' }
+      ? { src: directLoads++ ? `${r.url}?neu=${directLoads}` : r.url, type: 'video/mp4' }
       : { src: r.url, type: 'application/vnd.apple.mpegurl', engine: { hlsJs: { startPosition: at > 0 ? at : -1 } } };
   }
 
@@ -107,6 +124,7 @@
     if (!media) return;
     if (pendingSeek !== null) media.currentTime = pendingSeek;
     pendingSeek = null;
+    awaitingMetadata = false;
     switching = false;
     if (resumePlaying) media.play().catch(() => { /* Autoplay blockiert: Nutzer startet selbst */ });
     resumePlaying = false;
@@ -122,10 +140,11 @@
         return;
       case 'give-up':
         switching = false;
+        awaitingMetadata = false;
         loadError = 'Wiedergabe fehlgeschlagen.';
         return;
       case 'retry':
-        load(resumePosition(pendingSeek, media.currentTime), wantsPlaying).then(
+        retry().then(
           () => recovery.requested(),
           () => {
             recovery.requested();
@@ -134,6 +153,27 @@
         );
     }
   }
+
+  async function retry() {
+    const delay = retryDelay(recovery.attempts);
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    if (media && !closed) await load(resumePosition(pendingSeek, media.currentTime), wantsPlaying);
+  }
+
+  // Eine Verbindung kann offen bleiben und trotzdem nichts mehr liefern (Standby, WLAN-Wechsel,
+  // Proxy). Der Browser meldet dann keinen Fehler und wartet endlos. Kommt die Wiedergabe so lange
+  // nicht voran, wird die Quelle neu angefordert. hls.js hat eigene Zeitlimits und Wiederholungen
+  // (zusammen etwa 50 s), die zuerst greifen sollen.
+  const STALL_DIRECT = 20, STALL_HLS = 60; // Prüfungen im Sekundentakt
+  const stall = createStallDetector();
+  const stallTimer = setInterval(() => {
+    if (!media || !resp) return;
+    let buffered = 0;
+    const ranges = media.buffered;
+    for (let i = 0; i < (ranges?.length ?? 0); i++) buffered += ranges!.end(i);
+    const active = !loadError && !media.ended && (awaitingMetadata || media.seeking || !media.paused);
+    if (stall.check({ active, time: media.currentTime, buffered }, resp.mode === 'direct' ? STALL_DIRECT : STALL_HLS)) sourceFailed();
+  }, 1000);
 
   type HlsErrorData = { type: string; fatal: boolean; url?: string; frag?: { url?: string }; response?: { code: number } };
   type HlsLike = { on(event: string, fn: (event: string, data: HlsErrorData) => void): void };
@@ -152,11 +192,12 @@
 
   function onerror() {
     if (!media || closed || !resp) return;
-    if (resp.mode !== 'direct' && media.error?.code === MediaError.MEDIA_ERR_NETWORK) {
+    if (media.error?.code === MediaError.MEDIA_ERR_NETWORK) {
       sourceFailed();
       return;
     }
     switching = false;
+    awaitingMetadata = false;
     loadError = 'Wiedergabe fehlgeschlagen.';
   }
 
@@ -177,7 +218,7 @@
     force = f;
     switching = true;
     try {
-      await load(resumePosition(pendingSeek, media.currentTime), !media.paused);
+      await load(resumePosition(pendingSeek, media.currentTime), !media.paused, playTimeout(3));
     } catch {
       switching = false;
       showToast('Umschalten nicht möglich.');
@@ -187,6 +228,7 @@
 
   onDestroy(() => {
     closed = true;
+    clearInterval(stallTimer);
     saver.close();
     if (session) stopPlay(session).catch(() => {});
     if (media) {

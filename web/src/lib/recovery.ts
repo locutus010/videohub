@@ -49,3 +49,13 @@ export const resumePosition = (pendingSeek: number | null, currentTime: number):
 export function startPosition(v: { position: number; watched: boolean }): number {
   return v.position > 0 ? v.position : 0;
 }
+
+/** Wartezeit vor dem n-ten Versuch (ab 1): sofort, dann länger, damit eine kurze Störung vorübergeht. */
+export const retryDelay = (attempt: number): number => [0, 2000, 5000][Math.min(Math.max(attempt, 1), 3) - 1];
+
+/**
+ * Zeitlimit für die Anforderung einer Abspielquelle nach `timeouts` Zeitüberschreitungen in Folge. Es wächst, weil
+ * der Server bei Dateien ohne Index (TS, MPG) vor der Antwort die ganze Datei liest: Das darf
+ * Minuten dauern, eine tote Verbindung soll aber schon beim ersten Mal nach kurzer Zeit auffallen.
+ */
+export const playTimeout = (timeouts: number): number => [20_000, 60_000, 180_000, 600_000][Math.min(timeouts, 3)];

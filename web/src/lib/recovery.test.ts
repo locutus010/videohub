@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { createRecovery, resumePosition, startPosition } from './recovery';
+import { createRecovery, playTimeout, resumePosition, retryDelay, startPosition } from './recovery';
 
 test('a failure starts one attempt; failures while the request runs are ignored', () => {
   const r = createRecovery();
@@ -55,4 +55,16 @@ test('startPosition resumes saved progress, also for watched videos', () => {
   // Beim erneuten Ansehen gespeicherte Position (ab 90 % setzt der Server sie auf 0).
   expect(startPosition({ position: 42, watched: true })).toBe(42);
   expect(startPosition({ position: 0, watched: true })).toBe(0);
+});
+
+test('the first retry is immediate, later ones wait for a short outage to pass', () => {
+  expect(retryDelay(1)).toBe(0);
+  expect(retryDelay(2)).toBeGreaterThan(0);
+  expect(retryDelay(3)).toBeGreaterThan(retryDelay(2));
+});
+
+test('the request timeout grows, so a slow but working server still gets to answer', () => {
+  expect(playTimeout(0)).toBe(20_000);
+  for (let i = 1; i <= 3; i++) expect(playTimeout(i)).toBeGreaterThan(playTimeout(i - 1));
+  expect(playTimeout(9)).toBe(playTimeout(3));
 });
