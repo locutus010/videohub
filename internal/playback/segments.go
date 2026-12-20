@@ -140,7 +140,8 @@ func PlanSegments(duration float64, keyframes []float64, target float64) []float
 	} else {
 		last := 0.0
 		for _, k := range keyframes {
-			if k >= last+target && k < duration {
+			// Vor dem ersten Schlüsselbild gibt es kein Bild: dort lässt sich nicht schneiden.
+			if k > keyframes[0] && k >= last+target && k < duration {
 				starts = append(starts, k)
 				last = k
 			}

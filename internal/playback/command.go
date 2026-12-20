@@ -17,6 +17,8 @@ type CmdInput struct {
 	D                   Decision
 	Starts              []float64
 	From                int
+	// VideoStart ist der Beginn der Videospur relativ zur Container-Startzeit (nur für Remux).
+	VideoStart float64
 }
 
 const cutSlack = 0.1
@@ -34,13 +36,20 @@ func BuildArgs(in CmdInput) ([]string, error) {
 		return nil, fmt.Errorf("Segment %d liegt außerhalb des Plans (%d Segmente)", in.From, len(in.Starts))
 	}
 	from := in.Starts[in.From]
+	// Der Segment-Muxer misst die Schnittzeiten ab dem ersten Videopaket. Beim Umverpacken
+	// liegt das bei from, außer die Videospur setzt erst später ein (Bild nach dem Ton).
+	// Beim Umwandeln füllt ffmpeg die Lücke mit Bildern, dort beginnt das Video immer bei from.
+	origin := from
+	if in.D.Mode == ModeRemux {
+		origin = math.Max(from, in.VideoStart)
+	}
 	var rel, cuts []string
 	for _, s := range in.Starts[in.From+1:] {
 		rel = append(rel, sec(s-from))
 		// Der Segment-Muxer verfehlt ein Schlüsselbild, das exakt auf der Schnittzeit
 		// liegt (Vergleich über DTS), und schneidet dann ein Segment zu spät. Etwas früher
 		// schneiden; zwischen Schnittzeit und Schlüsselbild liegt kein anderes.
-		cuts = append(cuts, sec(math.Max(s-from-cutSlack, 0.001)))
+		cuts = append(cuts, sec(math.Max(s-origin-cutSlack, 0.001)))
 	}
 	relList := strings.Join(rel, ",")
 	cutList := strings.Join(cuts, ",")

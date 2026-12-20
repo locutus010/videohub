@@ -61,9 +61,10 @@ type Session struct {
 	D      Decision
 	Starts []float64
 
-	video db.Video
-	src   string
-	dir   string
+	video      db.Video
+	videoStart float64 // Beginn der Videospur (nur Remux), siehe CmdInput.VideoStart
+	src        string
+	dir        string
 
 	lastUsed atomic.Int64 // Unix-Nanosekunden der letzten Anfrage
 
@@ -182,6 +183,9 @@ func (m *Manager) Start(ctx context.Context, v db.Video, absPath string, d Decis
 	s := &Session{
 		ID: newSessionID(), D: d, Starts: PlanSegments(v.Info.Duration, kf, SegmentTarget),
 		video: v, src: absPath, done: map[int]bool{},
+	}
+	if len(kf) > 0 {
+		s.videoStart = kf[0]
 	}
 	s.touch()
 	s.dir = filepath.Join(m.TmpDir, s.ID)
@@ -367,7 +371,7 @@ func (m *Manager) restart(s *Session, from int) error {
 		delete(s.done, k)
 		_ = os.Remove(s.segPath(k))
 	}
-	args, err := BuildArgs(CmdInput{FFmpeg: m.FFmpeg, Src: s.src, OutDir: s.dir, Info: s.video.Info, D: s.D, Starts: s.Starts, From: from})
+	args, err := BuildArgs(CmdInput{FFmpeg: m.FFmpeg, Src: s.src, OutDir: s.dir, Info: s.video.Info, D: s.D, Starts: s.Starts, From: from, VideoStart: s.videoStart})
 	if err != nil {
 		return err
 	}
