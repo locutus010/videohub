@@ -15,6 +15,11 @@ on:
 env:
   # Kleingeschrieben, weil die Registry keine Großbuchstaben im Namen annimmt.
   IMAGE: ghcr.io/locutus010/videohub
+  # Die Logs und Images sind öffentlich. Ohne diese Schalter und 'provenance: false' schreibt die
+  # Docker-Aktion das GitHub-Ereignis hinein, samt der echten Mailadresse des Kontos.
+  BUILDX_METADATA_PROVENANCE: disabled
+  DOCKER_BUILD_SUMMARY: "false"
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
   image:
@@ -74,5 +79,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # Nur amd64: Jellyfin-ffmpeg mit NVIDIA-Unterstützung und der Zielserver sind x86.
           platforms: linux/amd64
+          provenance: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
