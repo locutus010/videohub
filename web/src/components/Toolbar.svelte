@@ -82,7 +82,9 @@
 </div>
 
 <style>
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 20px; }
+  /* Bleibt beim Scrollen oben stehen; reicht bis an die Ränder, damit Karten sauber darunter verschwinden. */
+  .bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    margin: 0 calc(-1 * var(--pad)) 10px; padding: 10px var(--pad); background: var(--bg); }
   .search { flex: 1 1 220px; max-width: 360px; }
   input, select, button { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 6px 10px; color: var(--text); }
@@ -97,4 +99,9 @@
   .dir { padding: 6px 10px; }
   .scan { color: var(--text-dim); }
   .count { margin-left: auto; color: var(--text-faint); font-size: 13px; }
+  @media (max-width: 760px) { /* eine wischbare Zeile, sonst bliebe kaum Platz für die Videos */
+    .bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+    .bar > * { flex: none; }
+    .search { width: 200px; }
+  }
 </style>

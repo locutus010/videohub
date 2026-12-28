@@ -95,7 +95,9 @@
   .out { background: none; border: 0; color: var(--text-faint); padding: 4px 6px; }
   .out:hover { color: var(--text); }
   aside { background: var(--bg-side); border-right: 1px solid var(--line); overflow-y: auto; }
-  main { overflow-y: auto; padding: 20px 28px; }
+  /* Oben kein Innenabstand: dort haftet die Werkzeugleiste der Galerie. `scroll-padding` hält
+     per Tastatur angesprungene Karten unter ihr sichtbar. */
+  main { --pad: 28px; overflow-y: auto; padding: 0 var(--pad) 20px; scroll-padding-top: 110px; }
   @media (max-width: 760px) {
     .shell { grid-template: 52px auto 1fr / 1fr; }
     .brand { width: auto; }

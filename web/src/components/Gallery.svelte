@@ -272,7 +272,7 @@
 {#if $toast}<div class="toast" class:raised={selecting} role="status">{$toast}</div>{/if}
 
 <style>
-  h2 { margin: 0 0 14px; font-size: 20px; font-weight: 400; }
+  h2 { margin: 0; padding: 20px 0 4px; font-size: 20px; font-weight: 400; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 22px 18px; }
   .msg { color: var(--text-faint); margin: 24px 0; }
   .err { color: var(--danger); }
