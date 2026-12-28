@@ -1,6 +1,7 @@
 <script lang="ts">
   import { ApiError, getFolders, logout, type FolderNode, type Status } from '../lib/api';
   import { route, navigate, viewChange } from '../lib/route';
+  import { markPlayed } from '../lib/lastPlayed';
   import { statusChanges } from '../lib/status';
   import Sidebar from './Sidebar.svelte';
   import Gallery from './Gallery.svelte';
@@ -52,6 +53,7 @@
     const v = $route.video;
     if (v !== null && lastVideo === null) openedInApp = true;
     if (v === null) openedInApp = false;
+    else markPlayed(v); // Öffnen heißt abspielen
     if (lastVideo !== null && v !== lastVideo) gallery?.videoClosed(lastVideo);
     lastVideo = v;
   });

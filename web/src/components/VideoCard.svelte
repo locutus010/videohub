@@ -9,8 +9,10 @@
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
 
-  let { video, selecting = false, selected = false, onpick }: {
-    video: VideoDTO; selecting?: boolean; selected?: boolean; onpick?: (e: MouseEvent) => void;
+  let { video, selecting = false, selected = false, played = false, onpick }: {
+    video: VideoDTO; selecting?: boolean; selected?: boolean;
+    /** Zuletzt abgespielt: blauer Rahmen. */
+    played?: boolean; onpick?: (e: MouseEvent) => void;
   } = $props();
 
   // Überschreibbare Ableitungen: Änderungen erscheinen sofort, Fehler setzen zurück.
@@ -47,7 +49,7 @@
   const open = () => navigate({ video: video.id });
 </script>
 
-<article class="card" class:hovering class:selected>
+<article class="card" class:hovering class:selected class:played>
   {#if selecting}
     <!-- Liegt über der ganzen Karte: Klicks wählen aus, statt abzuspielen oder zu bewerten. -->
     <button type="button" class="pick" aria-pressed={selected} aria-label={`${video.name} auswählen`} onclick={onpick}
@@ -58,7 +60,7 @@
     </button>
   {/if}
   <button type="button" class="thumb" inert={selecting} onclick={open} onmouseenter={enter} onmouseleave={leave}
-    onfocus={enter} onblur={leave} aria-label={`${video.name} abspielen`}>
+    onfocus={enter} onblur={leave} aria-label={`${video.name} abspielen${played ? ' (zuletzt abgespielt)' : ''}`}>
     {#if ready}
       <img src={`/api/videos/${video.id}/thumb.jpg`} alt="" loading="lazy" decoding="async" width="480" height="270" />
     {:else}
@@ -105,6 +107,9 @@
   .thumb { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; padding: 0; overflow: hidden;
     background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
   .thumb:hover, .thumb:focus-visible { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+  /* Außen herum, damit das Bild nicht verdeckt wird; kräftiger als die Farbe für Auswahl und Fokus. */
+  .played .thumb { border-color: var(--played); box-shadow: 0 0 0 3px var(--played); }
+  .played .thumb:focus-visible { outline-offset: 5px; }
   img, video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   video { opacity: 0; transition: opacity 0.15s; background: #000; }
   video.live { opacity: 1; }

@@ -8,6 +8,7 @@
   import { createGallery, loadScroll, PAGE_SIZE, saveScroll } from '../lib/gallery';
   import { createSelection } from '../lib/selection';
   import { countVideos, formatSize } from '../lib/format';
+  import { forgetPlayed, lastPlayed } from '../lib/lastPlayed';
   import { showToast, toast } from '../lib/toast';
   import Toolbar from './Toolbar.svelte';
   import VideoCard from './VideoCard.svelte';
@@ -123,6 +124,7 @@
     try {
       const r = await op(ids);
       gallery.remove(r.done);
+      if (op === deleteForever) forgetPlayed(r.done);
       selection.clear();
       if (r.done.length) showToast(`${countVideos(r.done.length)} ${done}.`);
       if (r.failed.length) {
@@ -243,7 +245,8 @@
   {/if}
   <div class="grid">
     {#each g.items as v (v.id)}
-      <VideoCard video={v} {selecting} selected={$selection.has(v.id)} onpick={(e) => pick(e, v)} />
+      <VideoCard video={v} {selecting} selected={$selection.has(v.id)}
+        played={$lastPlayed === v.id} onpick={(e) => pick(e, v)} />
     {/each}
   </div>
   {#if settled && !g.loading && !g.error && g.items.length === 0}
