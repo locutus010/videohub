@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
   import { ApiError, getFolders, logout, type FolderNode, type Status } from '../lib/api';
   import { route, navigate, viewChange } from '../lib/route';
   import { statusChanges } from '../lib/status';
@@ -14,16 +13,24 @@
   let gallery = $state<Gallery>();
 
   let folderError = $state('');
+  let folderSeq = 0;
   async function loadFolders() {
+    const seq = ++folderSeq;
     try {
-      folders = await getFolders();
+      const loaded = await getFolders(trash);
+      if (seq !== folderSeq) return; // inzwischen umgeschaltet
+      folders = loaded;
       folderError = '';
     } catch (err) {
       // 401 meldet api.ts und führt zur Anmeldung.
       if (!(err instanceof ApiError && err.status === 401)) folderError = 'Ordner konnten nicht geladen werden.';
     }
   }
-  onMount(loadFolders);
+  const trash = $derived($route.trash);
+  $effect(() => {
+    void trash; // der Baum zählt entweder die Bibliothek oder den Papierkorb
+    loadFolders();
+  });
 
   // Nach einem Scan ändern sich Baum und Liste; fertige Vorschauen ersetzen Platzhalter.
   function onstatus(s: Status) {
@@ -62,13 +69,13 @@
 
 <div class="shell">
   <header>
-    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); navigate(viewChange($route, { kind: 'all' })); }}>Videohub</a>
+    <a class="brand" href="/" onclick={(e) => { e.preventDefault(); navigate({ ...viewChange($route, { kind: 'all' }), trash: false }); }}>Videohub</a>
     <div class="status"><StatusBadge {onstatus} /></div>
     <button class="out" onclick={doLogout}>Abmelden</button>
   </header>
-  <aside><Sidebar {folders} error={folderError} /></aside>
+  <aside><Sidebar {folders} {trash} error={folderError} /></aside>
   <main>
-    <Gallery bind:this={gallery} />
+    <Gallery bind:this={gallery} onchanged={loadFolders} />
   </main>
 </div>
 {#if $route.video !== null}

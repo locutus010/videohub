@@ -219,3 +219,16 @@ func TestQueueSupersededByScanIsRequeued(t *testing.T) {
 	v, _ := q.DB.GetVideo(ids[0])
 	assert.Equal(t, "done", v.PreviewState)
 }
+
+// Wird ein Video während der Erzeugung endgültig gelöscht, bleibt kein Vorschauordner zurück.
+func TestQueueRemovesPreviewOfDeletedVideo(t *testing.T) {
+	q, _, ids := newQueueEnv(t, "a.mp4")
+	v, err := q.DB.GetVideo(ids[0])
+	require.NoError(t, err)
+	dir := Dir(q.CacheDir, v.ID)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "thumb.jpg"), []byte("x"), 0o644))
+	require.NoError(t, q.DB.DeleteVideo(v.ID))
+	assert.True(t, q.process(context.Background(), v))
+	assert.NoDirExists(t, dir)
+}

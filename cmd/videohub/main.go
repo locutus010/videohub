@@ -21,6 +21,7 @@ import (
 	"github.com/locutus010/videohub/internal/playback"
 	"github.com/locutus010/videohub/internal/preview"
 	"github.com/locutus010/videohub/internal/scan"
+	"github.com/locutus010/videohub/internal/trash"
 )
 
 func main() {
@@ -111,6 +112,7 @@ func run(cfg config.Config) error {
 		Handler: api.NewRouter(api.Deps{
 			Auth: authSvc, DB: database, Scanner: scanner, ScanTrigger: scanTrigger, CacheDir: cfg.DataDir,
 			MediaRoot: cfg.MediaRoot, Playback: player, GPU: func() bool { return gpuOK },
+			Trash: &trash.Bin{DB: database, MediaRoot: cfg.MediaRoot, CacheDir: cfg.DataDir, Files: &scanner.Files},
 			PreviewStats: func() api.PreviewStats {
 				p, d, f, err := database.PreviewCounts()
 				if err != nil {

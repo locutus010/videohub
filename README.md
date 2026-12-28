@@ -3,8 +3,8 @@
 Selbst gehostete Videobibliothek für den Browser: Ordner einlesen, Vorschaubilder und
 Hover-Vorschauen, Tags, Weiterschauen, Abspielen mit automatischer Umwandlung. Die Grafikkarte
 (NVIDIA) wird **nur** zum Abspielen von 4K-HEVC genutzt (inkl. HDR-nach-SDR-Tone-Mapping);
-Vorschauen entstehen auf dem Prozessor. Ein Nutzer, ein Passwort. Die Videoordner werden nie
-verändert.
+Vorschauen entstehen auf dem Prozessor. Ein Nutzer, ein Passwort. Der Inhalt der
+Videodateien wird nie verändert; in die Videoordner schreibt nur der Papierkorb.
 
 ## Voraussetzungen
 
@@ -56,12 +56,12 @@ Anzeigename. In `compose.yaml` bzw. `compose.release.yaml` steht je Wurzelordner
 ```yaml
 volumes:
   - /srv/videohub/data:/data
-  - ${VH_MEDIA_FILME:-/srv/videos/filme}:/media/Filme:ro
-  - /srv/videos/serien:/media/Serien:ro
+  - ${VH_MEDIA_FILME:-/srv/videos/filme}:/media/Filme
+  - /srv/videos/serien:/media/Serien
 ```
 
-Der Host-Pfad links ist frei wählbar (oder per `VH_MEDIA_FILME` in einer `.env`). `:ro` bleibt
-stehen: Videohub schreibt dort ohnehin nie, der Schreibschutz macht es zusätzlich sicher.
+Der Host-Pfad links ist frei wählbar (oder per `VH_MEDIA_FILME` in einer `.env`). Wer den
+Papierkorb nicht nutzt, hängt `:ro` an die Zeile an; dann kann Videohub dort nichts verändern.
 
 Der Container läuft als Nutzer mit **UID 10001**. Die Videos müssen für ihn lesbar sein (Dateien
 mindestens `o+r`, Verzeichnisse `o+rx`, oder Gruppe/ACL für UID 10001), sonst erscheinen sie mit
@@ -79,6 +79,25 @@ Hinweis ab.
 
 Der Port im Container ist immer 8080. Ist 8080 am Host belegt, nur die linke Seite ändern:
 `"8888:8080"` → erreichbar unter `http://<Host>:8888`.
+
+### Papierkorb
+
+Über „Auswählen“ lassen sich mehrere Videos markieren und in den Papierkorb legen. Videohub
+verschiebt sie dabei in den Unterordner `.Trash` des Ordners, in dem sie liegen. Der Umschalter
+„Papierkorb“ zeigt sie an; dort kann man sie wiederherstellen oder nach Rückfrage endgültig
+löschen. Etwas anderes schreibt Videohub nie in die Videoordner. Automatisch geleert wird nichts,
+und Begleitdateien wie Untertitel bleiben liegen.
+
+Dafür braucht UID 10001 Schreibrecht auf die **Verzeichnisse** (nicht auf die Dateien), und der
+Ordner darf nicht mit `:ro` eingebunden sein. Am Host, je Videoordner einmal:
+
+```bash
+find /srv/videos/filme -type d -exec setfacl -m u:10001:rwx,d:u:10001:rwx {} +
+```
+
+Das setzt das Paket `acl` und ein Dateisystem mit ACL-Unterstützung voraus. Der zweite Teil (`d:`)
+gilt für Ordner, die später dazukommen. Neu angelegte `.Trash`-Ordner gehören UID 10001. Fehlt das
+Recht, meldet Videohub das beim Verschieben; die Videos bleiben dann, wo sie sind.
 
 ## Starten
 

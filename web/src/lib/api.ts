@@ -5,7 +5,7 @@ export type VideoDTO = {
   duration: number; width: number; height: number;
   videoCodec: string; audioCodec: string; container: string; hdr: string; is4k: boolean;
   rating: number; favorite: boolean; position: number; lastWatched: string | null; watched: boolean;
-  tags: string[]; previewState: string; probeError: string;
+  tags: string[]; previewState: string; probeError: string; trashed: boolean;
 };
 export type FolderNode = { name: string; root: string; dir: string; count: number; children: FolderNode[] };
 export type AuthState = { authenticated: boolean; setupRequired: boolean };
@@ -26,7 +26,10 @@ export type Caps = {
 export type PlayResponse = {
   mode: 'direct' | 'remux' | 'transcode'; session: string; url: string; tonemap: boolean; hdr: boolean;
 };
+/** Ergebnis eines Papierkorb-Vorgangs; einzelne Videos können scheitern. */
+export type TrashResult = { done: number[]; failed: { id: number; name: string; error: string }[] };
 export type VideoQuery = {
+  trash?: boolean;
   root?: string; dir?: string; q?: string; tag?: string; minRating?: number;
   favorite?: boolean; recent?: boolean; sort?: Sort; order?: 'asc' | 'desc'; offset?: number; limit?: number;
 };
@@ -89,9 +92,9 @@ export const setup = (password: string) => request<void>('POST', '/api/setup', {
 // Ein 401 beim Anmelden heißt „falsches Passwort“, nicht „Sitzung abgelaufen“.
 export const login = (password: string) => request<void>('POST', '/api/login', { password }, { auth: false });
 export const logout = () => request<void>('POST', '/api/logout');
-export const getFolders = () => request<FolderNode[]>('GET', '/api/folders');
+export const getFolders = (trash = false) => request<FolderNode[]>('GET', '/api/folders' + (trash ? '?trash=1' : ''));
 
-export function listVideos(q: VideoQuery = {}): Promise<VideoList> {
+function videoParams(q: VideoQuery): string {
   const p = new URLSearchParams();
   if (q.root) p.set('root', q.root);
   if (q.dir) p.set('dir', q.dir);
@@ -100,13 +103,21 @@ export function listVideos(q: VideoQuery = {}): Promise<VideoList> {
   if (q.minRating) p.set('minRating', String(q.minRating));
   if (q.favorite) p.set('favorite', '1');
   if (q.recent) p.set('recent', '1');
+  if (q.trash) p.set('trash', '1');
   if (q.sort) p.set('sort', q.sort);
   if (q.order) p.set('order', q.order);
   if (q.offset) p.set('offset', String(q.offset));
   if (q.limit) p.set('limit', String(q.limit));
   const qs = p.toString();
-  return request<VideoList>('GET', '/api/videos' + (qs ? '?' + qs : ''));
+  return qs ? '?' + qs : '';
 }
+export const listVideos = (q: VideoQuery = {}) => request<VideoList>('GET', '/api/videos' + videoParams(q));
+/** ID und Größe aller Treffer, ohne Seitengrenzen. */
+export const listVideoIds = (q: VideoQuery = {}) =>
+  request<{ id: number; size: number }[]>('GET', '/api/videos/ids' + videoParams(q));
+export const moveToTrash = (ids: number[]) => request<TrashResult>('POST', '/api/trash', { ids });
+export const restoreFromTrash = (ids: number[]) => request<TrashResult>('POST', '/api/trash/restore', { ids });
+export const deleteForever = (ids: number[]) => request<TrashResult>('POST', '/api/trash/delete', { ids });
 export const getVideo = (id: number) => request<VideoDTO>('GET', `/api/videos/${id}`);
 export const patchVideo = (id: number, patch: { rating?: number; favorite?: boolean }) =>
   request<VideoDTO>('PATCH', `/api/videos/${id}`, patch);
@@ -114,7 +125,7 @@ export const putTags = (id: number, tags: string[]) => request<VideoDTO>('PUT', 
 export const saveProgress = (id: number, position: number, duration: number) =>
   // keepalive: die letzte Speicherung beim Schließen des Tabs geht nicht verloren.
   request<void>('POST', `/api/videos/${id}/progress`, { position, duration }, { keepalive: true });
-export const getTags = () => request<TagCount[]>('GET', '/api/tags');
+export const getTags = (trash = false) => request<TagCount[]>('GET', '/api/tags' + (trash ? '?trash=1' : ''));
 export const getStatus = () => request<Status>('GET', '/api/status');
 export const triggerScan = () => request<void>('POST', '/api/scan');
 /** Antwortet der Server nicht binnen `timeoutMs`, schlägt die Anfrage mit einem `TimeoutError` fehl. */

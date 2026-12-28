@@ -33,6 +33,7 @@ internal/api        HTTP-Routen, SPA-Auslieferung
 internal/auth       Ein-Passwort-Anmeldung, Sitzungen
 internal/playback   Abspiel-Entscheidung (direkt/Remux/Transcode), HLS-Sitzung, GPU-Erkennung
 internal/preview    Vorschaubild, Hover-Vorschau, Spul-Leiste (CPU)
+internal/trash      Papierkorb: verschieben, wiederherstellen, endgültig löschen
 internal/scan       Ordner einlesen, mit DB abgleichen
 internal/media      ffprobe, Fingerabdruck, Testvideos
 internal/db         SQLite, Migrationen
@@ -42,8 +43,11 @@ web/                Svelte-Oberfläche (Vite, Vitest)
 
 ## Invarianten
 
-- **Videoordner werden nie beschrieben**: unter `VH_MEDIA_ROOT` wird nichts geöffnet zum Schreiben,
-  umbenannt oder gelöscht (im Container `:ro`).
+- **Unter `VH_MEDIA_ROOT` schreibt nur `internal/trash`**: Videos in den Ordner `.Trash` neben ihnen
+  verschieben, zurücklegen und daraus endgültig löschen. Nie überschreiben, nie außerhalb von
+  `.Trash` löschen, Dateiinhalte nie ändern. Mit `:ro` läuft alles außer dem Papierkorb.
+- **Datei und Datenbank gemeinsam ändern** nur unter der Sperre `scan.FileGuard`, sonst markiert ein
+  laufender Scan verschobene Videos als fehlend.
 - **GPU nur für 4K-HEVC beim Abspielen** (`Width >= 3200 || Height >= 2000`). Vorschauen und alle
   anderen Umwandlungen laufen auf dem Prozessor.
 - **Löschbremse**: ist ein Wurzelordner leer oder nicht eingehängt, werden seine Videos nicht

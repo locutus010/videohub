@@ -8,6 +8,8 @@ export type View =
   | { kind: 'recent' };
 export type RouteState = {
   view: View; q: string; tag: string; minRating: number; sort: Sort; order: 'asc' | 'desc'; video: number | null;
+  /** Papierkorb statt Bibliothek; gilt für jede Ansicht. */
+  trash: boolean;
 };
 
 const SORTS: Sort[] = ['name', 'date', 'duration', 'rating', 'watched'];
@@ -51,6 +53,7 @@ export function parseRoute(url: URL): RouteState {
     sort: SORTS.includes(sort) ? sort : def.sort,
     order: order === 'desc' || order === 'asc' ? order : def.order,
     video: p.get('video') !== null && Number.isInteger(video) && video > 0 ? video : null,
+    trash: p.get('trash') === '1',
   };
 }
 
@@ -70,6 +73,7 @@ export function routeToUrl(s: RouteState): string {
   const def = defaultSort(v);
   if (s.sort !== def.sort) p.set('sort', s.sort);
   if (s.order !== def.order) p.set('order', s.order);
+  if (s.trash) p.set('trash', '1');
   if (s.video !== null) p.set('video', String(s.video));
   const qs = p.toString();
   return qs ? `${path}?${qs}` : path;

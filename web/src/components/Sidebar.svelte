@@ -3,7 +3,7 @@
   import { route, navigate, routeToUrl, viewChange, type View } from '../lib/route';
   import FolderTree from './FolderTree.svelte';
 
-  let { folders, error = '' }: { folders: FolderNode[]; error?: string } = $props();
+  let { folders, trash = false, error = '' }: { folders: FolderNode[]; trash?: boolean; error?: string } = $props();
 
   const entries: { label: string; view: View }[] = [
     { label: 'Alle', view: { kind: 'all' } },
@@ -33,6 +33,8 @@
   {/if}
   {#if folders.length}
     <FolderTree nodes={folders} />
+  {:else if !error && trash}
+    <p class="empty">Der Papierkorb ist leer.</p>
   {:else if !error}
     <p class="empty">Noch keine Ordner. Lege Videos in einen Unterordner von VH_MEDIA_ROOT.</p>
   {/if}

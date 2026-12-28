@@ -13,6 +13,7 @@ type Query struct {
 	Text, Tag        string
 	MinRating        int
 	Favorite, Recent bool
+	Trashed          bool   // true = nur Papierkorb, false = nur Bibliothek
 	Sort             string // "name" | "date" | "duration" | "rating" | "watched"
 	Desc             bool
 	Offset, Limit    int // Limit <= 0 = ohne Begrenzung
@@ -29,10 +30,10 @@ var sortColumns = map[string]string{
 // likeEscaper maskiert die LIKE-Sonderzeichen (Escape-Zeichen ist '\').
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// ListVideos liefert die Treffer der Seite und die Gesamtzahl. Fehlende Videos fehlen immer.
-func (d *DB) ListVideos(q Query) ([]Video, int, error) {
-	where := []string{"missing = 0"}
-	var args []any
+// where baut die Bedingung der Abfrage. Fehlende Videos fehlen immer.
+func (q Query) where() (string, []any) {
+	where := []string{"missing = 0", "trashed = ?"}
+	args := []any{q.Trashed}
 	if q.Root != "" || q.Dir != "" {
 		where = append(where, "root = ? AND dir = ?")
 		args = append(args, q.Root, q.Dir)
@@ -61,8 +62,12 @@ func (d *DB) ListVideos(q Query) ([]Video, int, error) {
 	if q.Recent {
 		where = append(where, "last_watched IS NOT NULL")
 	}
-	cond := strings.Join(where, " AND ")
+	return strings.Join(where, " AND "), args
+}
 
+// ListVideos liefert die Treffer der Seite und die Gesamtzahl. Fehlende Videos fehlen immer.
+func (d *DB) ListVideos(q Query) ([]Video, int, error) {
+	cond, args := q.where()
 	var total int
 	if err := d.sql.QueryRow("SELECT COUNT(*) FROM videos WHERE "+cond, args...).Scan(&total); err != nil {
 		return nil, 0, err
@@ -184,7 +189,7 @@ func (d *DB) SetTags(id int64, tags []string) error {
 			return err
 		}
 	}
-	if _, err := tx.Exec("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM video_tags)"); err != nil {
+	if err := dropUnusedTags(tx); err != nil {
 		return err
 	}
 	if err := reindex(tx, id); err != nil {
@@ -211,12 +216,12 @@ type TagCount struct {
 	Count int
 }
 
-// ListTags liefert alle genutzten Tags alphabetisch.
-func (d *DB) ListTags() ([]TagCount, error) {
+// ListTags liefert alle in der Bibliothek bzw. im Papierkorb genutzten Tags alphabetisch.
+func (d *DB) ListTags(trashed bool) ([]TagCount, error) {
 	rows, err := d.sql.Query(`SELECT t.name, COUNT(v.id) FROM tags t
 		JOIN video_tags vt ON vt.tag_id = t.id
-		JOIN videos v ON v.id = vt.video_id AND v.missing = 0
-		GROUP BY t.id ORDER BY t.name COLLATE NOCASE`)
+		JOIN videos v ON v.id = vt.video_id AND v.missing = 0 AND v.trashed = ?
+		GROUP BY t.id ORDER BY t.name COLLATE NOCASE`, trashed)
 	if err != nil {
 		return nil, err
 	}
@@ -238,10 +243,11 @@ type FolderCount struct {
 	Count     int
 }
 
-// FolderCounts zählt die nicht fehlenden Videos je Ordner (nicht rekursiv).
-func (d *DB) FolderCounts() ([]FolderCount, error) {
-	rows, err := d.sql.Query(`SELECT root, dir, COUNT(*) FROM videos WHERE missing = 0
-		GROUP BY root, dir ORDER BY root, dir`)
+// FolderCounts zählt die nicht fehlenden Videos der Bibliothek bzw. des Papierkorbs je
+// Ordner (nicht rekursiv).
+func (d *DB) FolderCounts(trashed bool) ([]FolderCount, error) {
+	rows, err := d.sql.Query(`SELECT root, dir, COUNT(*) FROM videos WHERE missing = 0 AND trashed = ?
+		GROUP BY root, dir ORDER BY root, dir`, trashed)
 	if err != nil {
 		return nil, err
 	}

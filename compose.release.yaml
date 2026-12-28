@@ -46,12 +46,14 @@ services:
       # Bei 5000 Videos kommen einige GB an Vorschauen zusammen – am besten auf SSD/NVMe.
       - /srv/videohub/data:/data
 
-      # ANPASSEN: die Videoordner. IMMER mit :ro (nur lesen) einhängen – Videohub
-      # schreibt nie in die Videoordner, und :ro stellt das zusätzlich sicher.
+      # ANPASSEN: die Videoordner.
       # Je Ordner eine Zeile: links der Pfad am Server, rechts /media/<Anzeigename>.
       # Die Dateien müssen für UID 10001 lesbar sein (meist gegeben, sonst chmod -R o+rX).
-      - /srv/videos/filme:/media/Filme:ro
-      # - /srv/videos/serien:/media/Serien:ro
+      # Für den Papierkorb braucht UID 10001 zusätzlich Schreibrecht auf die Verzeichnisse
+      # (siehe README, Abschnitt „Papierkorb“). Wer ihn nicht nutzt, hängt ':ro' an
+      # (/srv/videos/filme:/media/Filme:ro); alles andere funktioniert dann unverändert.
+      - /srv/videos/filme:/media/Filme
+      # - /srv/videos/serien:/media/Serien
 
     # Gibt dem Container die NVIDIA-GPU (nur für die 4K-HEVC-Wiedergabe, nie für
     # Vorschauen). Scheitert der Start mit einem nvidia-Fehler (kein Container

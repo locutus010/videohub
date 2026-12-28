@@ -10,6 +10,7 @@ import (
 	"github.com/locutus010/videohub/internal/db"
 	"github.com/locutus010/videohub/internal/playback"
 	"github.com/locutus010/videohub/internal/scan"
+	"github.com/locutus010/videohub/internal/trash"
 	"github.com/locutus010/videohub/web"
 )
 
@@ -22,6 +23,7 @@ type Deps struct {
 	CacheDir    string // Wurzel der Vorschaudateien (VH_DATA_DIR)
 	MediaRoot   string // Wurzel der Videoordner (VH_MEDIA_ROOT)
 	Playback    *playback.Manager
+	Trash       *trash.Bin
 
 	// Optional; spätere Aufgaben (Vorschau, GPU) setzen sie. nil = 0 bzw. false.
 	PreviewStats func() PreviewStats
@@ -51,6 +53,7 @@ func NewRouter(deps Deps) http.Handler {
 		registerLibraryRoutes(protected, deps)
 		registerPreviewRoutes(protected, deps)
 		registerPlaybackRoutes(protected, deps)
+		registerTrashRoutes(protected, deps)
 	}
 	mux.Handle("/api/", deps.Auth.Middleware(protected))
 	mux.Handle("/api", deps.Auth.Middleware(protected)) // sonst leitet ServeMux mit HTML-Text auf /api/ um

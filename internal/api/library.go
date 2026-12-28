@@ -48,6 +48,7 @@ type VideoDTO struct {
 	Watched      bool       `json:"watched"`
 	Tags         []string   `json:"tags"`
 	PreviewState string     `json:"previewState"`
+	Trashed      bool       `json:"trashed"`
 	ProbeError   string     `json:"probeError"`
 }
 
@@ -63,7 +64,7 @@ func toDTO(v db.Video) VideoDTO {
 		HDR: string(v.Info.HDR), Is4K: v.Info.Is4K(),
 		Rating: v.Rating, Favorite: v.Favorite, Position: v.Position,
 		LastWatched: v.LastWatched, Watched: v.Watched, Tags: tags,
-		PreviewState: v.PreviewState, ProbeError: v.ProbeError,
+		PreviewState: v.PreviewState, Trashed: v.Trashed, ProbeError: v.ProbeError,
 	}
 }
 
@@ -134,6 +135,7 @@ func registerLibraryRoutes(protected *http.ServeMux, deps Deps) {
 	h := &libraryHandler{deps: deps}
 	protected.HandleFunc("GET /api/folders", h.folders)
 	protected.HandleFunc("GET /api/videos", h.list)
+	protected.HandleFunc("GET /api/videos/ids", h.ids)
 	protected.HandleFunc("GET /api/videos/{id}", h.get)
 	protected.HandleFunc("PATCH /api/videos/{id}", h.patch)
 	protected.HandleFunc("PUT /api/videos/{id}/tags", h.setTags)
@@ -174,7 +176,7 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (h *libraryHandler) folders(w http.ResponseWriter, r *http.Request) {
-	counts, err := h.deps.DB.FolderCounts()
+	counts, err := h.deps.DB.FolderCounts(inTrash(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -182,11 +184,12 @@ func (h *libraryHandler) folders(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, buildTree(counts))
 }
 
-func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
+// videoQuery liest Filter, Sortierung und Seite aus der Adresse.
+func videoQuery(w http.ResponseWriter, r *http.Request) (db.Query, bool) {
 	p := r.URL.Query()
 	q := db.Query{
 		Root: p.Get("root"), Dir: p.Get("dir"), Text: p.Get("q"), Tag: p.Get("tag"),
-		Favorite: p.Get("favorite") == "1", Recent: p.Get("recent") == "1",
+		Favorite: p.Get("favorite") == "1", Recent: p.Get("recent") == "1", Trashed: inTrash(r),
 		Sort: p.Get("sort"), Limit: defaultLimit,
 	}
 	ints := []struct {
@@ -198,7 +201,7 @@ func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
 			n, err := strconv.Atoi(s)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, "Ungültiger Parameter "+f.key)
-				return
+				return q, false
 			}
 			*f.dst = n
 		}
@@ -222,6 +225,14 @@ func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
 	default:
 		q.Desc = q.Sort == "watched" // zuletzt gesehen zuerst
 	}
+	return q, true
+}
+
+func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
+	q, ok := videoQuery(w, r)
+	if !ok {
+		return
+	}
 	vs, total, err := h.deps.DB.ListVideos(q)
 	if err != nil {
 		h.fail(w, r, err)
@@ -232,6 +243,24 @@ func (h *libraryHandler) list(w http.ResponseWriter, r *http.Request) {
 		items[i] = toDTO(v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total})
+}
+
+// ids liefert ID und Größe aller Treffer ohne Seitengrenzen („Alle auswählen“).
+func (h *libraryHandler) ids(w http.ResponseWriter, r *http.Request) {
+	q, ok := videoQuery(w, r)
+	if !ok {
+		return
+	}
+	vs, err := h.deps.DB.ListSizes(q)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	out := make([]map[string]int64, len(vs))
+	for i, v := range vs {
+		out[i] = map[string]int64{"id": v.ID, "size": v.Size}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *libraryHandler) respondVideo(w http.ResponseWriter, r *http.Request, id int64) {
@@ -326,7 +355,7 @@ func (h *libraryHandler) progress(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *libraryHandler) tags(w http.ResponseWriter, r *http.Request) {
-	tags, err := h.deps.DB.ListTags()
+	tags, err := h.deps.DB.ListTags(inTrash(r))
 	if err != nil {
 		h.fail(w, r, err)
 		return

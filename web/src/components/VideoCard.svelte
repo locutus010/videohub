@@ -9,7 +9,9 @@
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
 
-  let { video }: { video: VideoDTO } = $props();
+  let { video, selecting = false, selected = false, onpick }: {
+    video: VideoDTO; selecting?: boolean; selected?: boolean; onpick?: (e: MouseEvent) => void;
+  } = $props();
 
   // Überschreibbare Ableitungen: Änderungen erscheinen sofort, Fehler setzen zurück.
   let rating = $derived(video.rating);
@@ -45,8 +47,17 @@
   const open = () => navigate({ video: video.id });
 </script>
 
-<article class="card" class:hovering>
-  <button type="button" class="thumb" onclick={open} onmouseenter={enter} onmouseleave={leave}
+<article class="card" class:hovering class:selected>
+  {#if selecting}
+    <!-- Liegt über der ganzen Karte: Klicks wählen aus, statt abzuspielen oder zu bewerten. -->
+    <button type="button" class="pick" aria-pressed={selected} aria-label={`${video.name} auswählen`} onclick={onpick}
+      onmouseenter={enter} onmouseleave={leave} onfocus={enter} onblur={leave}>
+      <span class="check" aria-hidden="true">
+        {#if selected}<svg viewBox="0 0 24 24" width="16" height="16"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>{/if}
+      </span>
+    </button>
+  {/if}
+  <button type="button" class="thumb" inert={selecting} onclick={open} onmouseenter={enter} onmouseleave={leave}
     onfocus={enter} onblur={leave} aria-label={`${video.name} abspielen`}>
     {#if ready}
       <img src={`/api/videos/${video.id}/thumb.jpg`} alt="" loading="lazy" decoding="async" width="480" height="270" />
@@ -71,7 +82,7 @@
     {/if}
     {#if progress > 0}<span class="bar" style:width={progress + '%'} class:done={video.watched}></span>{/if}
   </button>
-  <div class="meta">
+  <div class="meta" inert={selecting}>
     <h3 title={video.name}>{video.name}</h3>
     {#if where}<p class="where" title={where}>{where}</p>{/if}
     <div class="row">
@@ -82,7 +93,15 @@
 </article>
 
 <style>
-  .card { min-width: 0; }
+  .card { position: relative; min-width: 0; }
+  .pick { position: absolute; inset: -6px; z-index: 1; padding: 0; background: none; border: 2px solid transparent;
+    border-radius: calc(var(--radius) + 4px); user-select: none; }
+  .pick:hover { border-color: var(--line); }
+  .selected .pick { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .check { position: absolute; right: 12px; top: 12px; width: 24px; height: 24px; display: grid; place-items: center;
+    border: 2px solid var(--text); border-radius: 50%; background: rgb(12 14 17 / 0.6); }
+  .selected .check { background: var(--accent); border-color: var(--accent); }
+  .check svg { fill: none; stroke: var(--accent-ink); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
   .thumb { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; padding: 0; overflow: hidden;
     background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
   .thumb:hover, .thumb:focus-visible { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }

@@ -17,6 +17,8 @@ export type Gallery = Readable<GalleryState> & {
   refreshPending: () => Promise<void>;
   /** Ersetzt den geladenen Eintrag mit derselben ID. */
   patch: (video: VideoDTO) => void;
+  /** Entfernt Einträge sofort aus der Liste (verschoben oder gelöscht). */
+  remove: (ids: number[]) => void;
 };
 
 const EMPTY: GalleryState = { items: [], total: 0, loading: false, error: '' };
@@ -97,6 +99,11 @@ export function createGallery(initial: FetchPage): Gallery {
     set({ ...state, items: state.items.map((v) => (v.id === video.id ? video : v)) });
   }
 
+  function remove(ids: number[]) {
+    const gone = new Set(ids);
+    set({ ...state, items: state.items.filter((v) => !gone.has(v.id)), total: Math.max(0, state.total - gone.size) });
+  }
+
   function reset(next?: FetchPage) {
     generation++;
     inflight = null;
@@ -105,7 +112,7 @@ export function createGallery(initial: FetchPage): Gallery {
     set({ ...EMPTY });
   }
 
-  return { subscribe: store.subscribe, loadMore, reset, refresh, refreshPending, patch };
+  return { subscribe: store.subscribe, loadMore, reset, refresh, refreshPending, patch, remove };
 }
 
 const SCROLL_PREFIX = 'vh-scroll:';

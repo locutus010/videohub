@@ -14,7 +14,9 @@ import (
 type Video struct {
 	ID            int64
 	Root, RelPath string // RelPath mit '/' getrennt, relativ zum Wurzelordner
-	Dir, Name     string // Dir = Elternpfad von RelPath ("" im Wurzelordner)
+	Dir, Name     string // Dir = Elternpfad von RelPath ("" im Wurzelordner), ohne TrashDir
+	Trashed       bool   // liegt in einem Papierkorb-Ordner; folgt aus RelPath
+	OrigName      string // Name vor dem Verschieben in den Papierkorb, sonst leer
 	Size          int64
 	MTime         time.Time
 	Fingerprint   string
@@ -35,7 +37,7 @@ const videoColumns = `id, root, rel_path, dir, name, size, mtime, fingerprint,
 	duration, width, height, video_codec, audio_codec, container, bitrate,
 	pix_fmt, color_transfer, color_primaries, hdr, interlaced,
 	probe_error, missing, preview_state, preview_error,
-	video_duration, rating, favorite, position, last_watched, watched`
+	video_duration, rating, favorite, position, last_watched, watched, trashed, orig_name`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -49,7 +51,8 @@ func scanVideo(r rowScanner) (Video, error) {
 		&v.Info.Container, &v.Info.Bitrate, &v.Info.PixFmt, &v.Info.ColorTransfer,
 		&v.Info.ColorPrimaries, &hdr, &v.Info.Interlaced,
 		&v.ProbeError, &v.Missing, &v.PreviewState, &v.PreviewError,
-		&v.Info.VideoDuration, &v.Rating, &v.Favorite, &v.Position, &lastWatched, &v.Watched)
+		&v.Info.VideoDuration, &v.Rating, &v.Favorite, &v.Position, &lastWatched, &v.Watched,
+		&v.Trashed, &v.OrigName)
 	if err != nil {
 		return Video{}, err
 	}
@@ -95,13 +98,17 @@ func (d *DB) findOne(where string, args ...any) (Video, bool, error) {
 	return v, true, nil
 }
 
-// splitPath leitet Dir und Name aus einem '/'-getrennten Pfad ab.
-func splitPath(rel string) (dir, name string) {
-	dir = path.Dir(rel)
+// splitPath leitet Dir, Name und Trashed aus einem '/'-getrennten Pfad ab. Für Videos im
+// Papierkorb ist dir der Ordner, in dem der Papierkorb liegt.
+func splitPath(rel string) (dir, name string, trashed bool) {
+	dir, name = path.Dir(rel), path.Base(rel)
+	if path.Base(dir) == TrashDir {
+		dir, trashed = path.Dir(dir), true
+	}
 	if dir == "." {
 		dir = ""
 	}
-	return dir, path.Base(rel)
+	return dir, name, trashed
 }
 
 // VideoByPath findet ein Video über Wurzelordner und relativen Pfad.
@@ -120,7 +127,7 @@ func (d *DB) MissingByFingerprint(fp string) (Video, bool, error) {
 // InsertVideo legt ein neues Video an und setzt v.ID; die Vorschau beginnt als "pending",
 // bei ProbeError als "failed" (ohne lesbare Videospur gibt es nichts zu rendern).
 func (d *DB) InsertVideo(v *Video) error {
-	v.Dir, v.Name = splitPath(v.RelPath)
+	v.Dir, v.Name, v.Trashed = splitPath(v.RelPath)
 	v.PreviewState = "pending"
 	if v.ProbeError != "" {
 		v.PreviewState = "failed"
@@ -134,13 +141,13 @@ func (d *DB) InsertVideo(v *Video) error {
 	res, err := tx.Exec(`INSERT INTO videos (root, rel_path, dir, name, size, mtime, fingerprint,
 		duration, width, height, video_codec, audio_codec, container, bitrate,
 		pix_fmt, color_transfer, color_primaries, hdr, interlaced,
-		probe_error, missing, preview_state, preview_error, video_duration)
-		VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?)`,
+		probe_error, missing, preview_state, preview_error, video_duration, trashed)
+		VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?,?)`,
 		v.Root, v.RelPath, v.Dir, v.Name, v.Size, v.MTime.UnixNano(), v.Fingerprint,
 		v.Info.Duration, v.Info.Width, v.Info.Height, v.Info.VideoCodec, v.Info.AudioCodec,
 		v.Info.Container, v.Info.Bitrate, v.Info.PixFmt, v.Info.ColorTransfer,
 		v.Info.ColorPrimaries, string(v.Info.HDR), v.Info.Interlaced,
-		v.ProbeError, v.Missing, v.PreviewState, v.PreviewError, v.Info.VideoDuration)
+		v.ProbeError, v.Missing, v.PreviewState, v.PreviewError, v.Info.VideoDuration, v.Trashed)
 	if err != nil {
 		return err
 	}
@@ -180,14 +187,20 @@ func (d *DB) UpdateFile(id int64, size int64, mtime time.Time, fp string, info m
 
 // MoveVideo setzt einen neuen Pfad, hebt "fehlend" auf und behält alle Nutzerdaten.
 func (d *DB) MoveVideo(id int64, root, rel string) error {
-	dir, name := splitPath(rel)
+	return d.setPath(id, root, rel, "")
+}
+
+// setPath setzt alle vom Pfad abhängigen Spalten; ein leerer root bleibt unverändert.
+func (d *DB) setPath(id int64, root, rel, origName string) error {
+	dir, name, trashed := splitPath(rel)
 	tx, err := d.sql.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE videos SET root = ?, rel_path = ?, dir = ?, name = ?, missing = 0
-		WHERE id = ?`, root, rel, dir, name, id)
+	res, err := tx.Exec(`UPDATE videos SET root = CASE WHEN ? = '' THEN root ELSE ? END,
+		rel_path = ?, dir = ?, name = ?, trashed = ?, orig_name = ?, missing = 0
+		WHERE id = ?`, root, root, rel, dir, name, trashed, origName, id)
 	if err := affected(res, err); err != nil {
 		return err
 	}
@@ -195,6 +208,12 @@ func (d *DB) MoveVideo(id int64, root, rel string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// MarkPresent hebt "fehlend" auf; das Video liegt wieder an seinem Pfad.
+func (d *DB) MarkPresent(id int64) error {
+	res, err := d.sql.Exec("UPDATE videos SET missing = 0 WHERE id = ?", id)
+	return affected(res, err)
 }
 
 // MarkMissingExcept markiert alle Videos des Wurzelordners als fehlend, deren ID nicht
@@ -365,12 +384,13 @@ func (d *DB) PreviewCounts() (pending, done, failed int, err error) {
 }
 
 // FinishPreview setzt das Ergebnis einer Vorschau nur, wenn das Video noch "pending" ist und
-// Fingerabdruck und Änderungszeit denen des beanspruchten v entsprechen. false heißt: ein Scan
-// hat die Datei inzwischen verändert (oder das Video entfernt), das Ergebnis ist überholt.
+// Pfad, Fingerabdruck und Änderungszeit denen des beanspruchten v entsprechen. false heißt: die
+// Datei wurde inzwischen verändert, verschoben oder gelöscht, das Ergebnis ist überholt.
 func (d *DB) FinishPreview(v Video, state, errMsg string) (bool, error) {
 	res, err := d.sql.Exec(`UPDATE videos SET preview_state = ?, preview_error = ?
-		WHERE id = ? AND preview_state = 'pending' AND fingerprint = ? AND mtime = ?`,
-		state, errMsg, v.ID, v.Fingerprint, v.MTime.UnixNano())
+		WHERE id = ? AND preview_state = 'pending' AND fingerprint = ? AND mtime = ?
+		AND root = ? AND rel_path = ?`,
+		state, errMsg, v.ID, v.Fingerprint, v.MTime.UnixNano(), v.Root, v.RelPath)
 	if err != nil {
 		return false, err
 	}

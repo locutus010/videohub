@@ -1,5 +1,5 @@
 // Package scan liest die Videoordner ein und gleicht sie mit der Datenbank ab.
-// Dateien unter dem Medienordner werden ausschließlich gelesen.
+// Dateien unter dem Medienordner werden hier ausschließlich gelesen.
 package scan
 
 import (
@@ -32,6 +32,8 @@ type Scanner struct {
 	// OnDone wird von Loop nach jedem Scanlauf aufgerufen (auch bei Fehler), z. B. um die
 	// Vorschau-Warteschlange zu wecken. Optional.
 	OnDone func()
+	// Files schützt die Abschnitte, in denen Datei und Datenbank zusammenpassen müssen.
+	Files FileGuard
 
 	mu       sync.Mutex
 	running  bool
@@ -101,6 +103,7 @@ func (s *Scanner) Run(ctx context.Context) (Result, error) {
 func (s *Scanner) run(ctx context.Context) (Result, error) {
 	var res Result
 	log := s.logger()
+	s.Files.reset()
 	entries, err := os.ReadDir(s.MediaRoot)
 	if err != nil {
 		return res, fmt.Errorf("Medienordner lesen: %w", err)
@@ -144,52 +147,49 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 				return nil
 			}
 			name := d.Name()
-			if strings.HasPrefix(name, ".") {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
+			inTrash := filepath.Base(filepath.Dir(p)) == db.TrashDir
+			if d.IsDir() && (inTrash || strings.HasPrefix(name, ".") && name != db.TrashDir) {
+				return fs.SkipDir // versteckt oder Unterordner eines Papierkorbs
+			}
+			if !d.IsDir() && strings.HasPrefix(name, ".") {
 				return nil
 			}
 			if d.IsDir() || !videoExts[strings.ToLower(filepath.Ext(name))] {
 				return nil
 			}
-			st, err := os.Stat(p) // folgt Dateilinks; Verzeichnislinks werden verworfen
-			if err != nil || !st.Mode().IsRegular() {
-				return nil
-			}
 			rel, _ := filepath.Rel(base, p)
 			rel = filepath.ToSlash(rel)
-			found[root]++
-			v, ok, err := s.DB.VideoByPath(root, rel)
+			k, err := s.lookup(root, rel, p)
 			if err != nil {
 				return fmt.Errorf("Datenbank: %w", err)
 			}
-			if !ok {
-				fresh = append(fresh, newFile{root: root, rel: rel, abs: p, size: st.Size(), mtime: st.ModTime()})
+			if k.st == nil {
 				return nil
 			}
-			seen[root][v.ID] = true
-			changed := v.Size != st.Size() || !v.MTime.Equal(st.ModTime())
-			if changed {
+			found[root]++
+			if !k.known {
+				fresh = append(fresh, newFile{root: root, rel: rel, abs: p, size: k.st.Size(), mtime: k.st.ModTime()})
+				return nil
+			}
+			seen[root][k.v.ID] = true
+			if k.v.Size != k.st.Size() || !k.v.MTime.Equal(k.st.ModTime()) {
 				fp, info, perr := s.inspect(ctx, p)
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				applied, err := s.applyChange(k, root, rel, fp, info, perr)
+				if err != nil {
+					return fmt.Errorf("Datenbank: %w", err)
+				}
+				if !applied {
+					return nil // inzwischen verschoben; der nächste Lauf holt die Änderung nach
+				}
 				if perr != "" {
 					res.Errors++
 				}
-				if err := s.DB.UpdateFile(v.ID, st.Size(), st.ModTime(), fp, info, perr); err != nil {
-					return fmt.Errorf("Datenbank: %w", err)
-				}
 				res.Updated++
-			}
-			if v.Missing { // am alten Pfad wieder aufgetaucht
-				if err := s.DB.MoveVideo(v.ID, root, rel); err != nil {
-					return fmt.Errorf("Datenbank: %w", err)
-				}
-				if !changed {
-					res.Updated++
-				}
+			} else if k.v.Missing { // am alten Pfad wieder aufgetaucht
+				res.Updated++
 			}
 			return nil
 		})
@@ -255,7 +255,7 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 				seen[root][id] = true
 			}
 		}
-		n, err := s.DB.MarkMissingExcept(root, seen[root])
+		n, err := s.markMissing(root, seen[root])
 		if err != nil {
 			return res, fmt.Errorf("Datenbank: %w", err)
 		}
@@ -325,6 +325,53 @@ func (s *Scanner) run(ctx context.Context) (Result, error) {
 	log.Info("Scan abgeschlossen", "neu", res.Added, "geändert", res.Updated, "verschoben", res.Moved,
 		"fehlend", res.Missing, "fehler", res.Errors, "übersprungen", res.SkippedRoots)
 	return res, nil
+}
+
+// knownFile ist eine Datei samt dem Eintrag, der zu ihrem Pfad gehört.
+type knownFile struct {
+	st    os.FileInfo // nil: keine reguläre Datei (mehr)
+	v     db.Video
+	known bool
+}
+
+// lookup liest Datei und Datenbankeintrag zusammen. War das Video als fehlend markiert, ist es
+// danach wieder da (k.v.Missing zeigt den alten Stand).
+func (s *Scanner) lookup(root, rel, abs string) (knownFile, error) {
+	s.Files.Lock()
+	defer s.Files.Unlock()
+	st, err := os.Stat(abs) // folgt Dateilinks; Verzeichnislinks werden verworfen
+	if err != nil || !st.Mode().IsRegular() {
+		return knownFile{}, nil
+	}
+	k := knownFile{st: st}
+	if k.v, k.known, err = s.DB.VideoByPath(root, rel); err != nil {
+		return k, err
+	}
+	if k.known && k.v.Missing {
+		err = s.DB.MarkPresent(k.v.ID)
+	}
+	return k, err
+}
+
+// applyChange speichert die neu gelesenen Dateidaten, sofern das Video noch am selben Pfad liegt.
+func (s *Scanner) applyChange(k knownFile, root, rel, fp string, info media.Info, perr string) (bool, error) {
+	s.Files.Lock()
+	defer s.Files.Unlock()
+	if v, ok, err := s.DB.VideoByPath(root, rel); err != nil || !ok || v.ID != k.v.ID {
+		return false, err
+	}
+	return true, s.DB.UpdateFile(k.v.ID, k.st.Size(), k.st.ModTime(), fp, info, perr)
+}
+
+// markMissing markiert alles nicht Gesehene als fehlend, außer was Videohub seit Beginn des
+// Laufs selbst bewegt hat.
+func (s *Scanner) markMissing(root string, seen map[int64]bool) (int, error) {
+	s.Files.Lock()
+	defer s.Files.Unlock()
+	for id := range s.Files.moved {
+		seen[id] = true
+	}
+	return s.DB.MarkMissingExcept(root, seen)
 }
 
 // move setzt ein bekanntes Video auf den Pfad der neu gefundenen Datei.

@@ -160,3 +160,12 @@ test('refreshPending only fetches while a loaded item awaits its preview', async
   expect(fetchPage).toHaveBeenCalledTimes(3);
   expect(get(g).items[2].previewState).toBe('done');
 });
+
+test('remove drops cards and lowers the total', async () => {
+  const g = createGallery(pager());
+  await g.loadMore();
+  g.remove([2, 5, 999]);
+  expect(get(g).items).toHaveLength(58);
+  expect(get(g).items.some((v) => v.id === 2 || v.id === 5)).toBe(false);
+  expect(get(g).total).toBe(127);
+});

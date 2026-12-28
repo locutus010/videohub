@@ -25,10 +25,11 @@ services:
 
     volumes:
       - videohub-data:/data
-      # Je Wurzelordner eine Zeile. Der Name hinter /media/ ist der Anzeigename;
-      # ':ro' hält die Videos unveränderlich — Videohub schreibt dort nie.
-      - ${VH_MEDIA_FILME:-/srv/videos/filme}:/media/Filme:ro
-      # - ${VH_MEDIA_SERIEN:-/srv/videos/serien}:/media/Serien:ro
+      # Je Wurzelordner eine Zeile. Der Name hinter /media/ ist der Anzeigename.
+      # Der Papierkorb braucht Schreibrecht auf die Verzeichnisse (siehe README). Wer ihn nicht
+      # nutzt, hängt ':ro' an; alles andere funktioniert dann unverändert.
+      - ${VH_MEDIA_FILME:-/srv/videos/filme}:/media/Filme
+      # - ${VH_MEDIA_SERIEN:-/srv/videos/serien}:/media/Serien
 
     # Gibt dem Container die GPU (NVDEC/NVENC nur für 4K-HEVC-Wiedergabe).
     # Ohne NVIDIA Container Toolkit startet der Container damit nicht: Block dann entfernen.

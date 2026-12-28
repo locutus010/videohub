@@ -4,7 +4,7 @@ import { parseRoute, routeToUrl, viewChange, type RouteState } from './route';
 test('roundtrip folder route', () => {
   const s: RouteState = {
     view: { kind: 'folder', root: 'Filme', dir: 'Urlaub 2024/ä#1' },
-    q: 'strand & meer?', tag: 'nacht', minRating: 3, sort: 'date', order: 'desc', video: 12,
+    q: 'strand & meer?', tag: 'nacht', minRating: 3, sort: 'date', order: 'desc', video: 12, trash: true,
   };
   const url = routeToUrl(s);
   expect(url.startsWith('/folder/Filme/Urlaub%202024/')).toBe(true);
@@ -12,7 +12,7 @@ test('roundtrip folder route', () => {
 });
 
 test('roundtrip root folder without subdir', () => {
-  const s: RouteState = { view: { kind: 'folder', root: 'Filme', dir: '' }, q: '', tag: '', minRating: 0, sort: 'name', order: 'asc', video: null };
+  const s: RouteState = { view: { kind: 'folder', root: 'Filme', dir: '' }, q: '', tag: '', minRating: 0, sort: 'name', order: 'asc', video: null, trash: false };
   expect(routeToUrl(s)).toBe('/folder/Filme');
   expect(parseRoute(new URL('http://x/folder/Filme'))).toEqual(s);
 });
@@ -25,7 +25,7 @@ test('search without folder is all view', () => {
 
 test('defaults', () => {
   expect(parseRoute(new URL('http://x/'))).toEqual({
-    view: { kind: 'all' }, q: '', tag: '', sort: 'name', order: 'asc', minRating: 0, video: null,
+    view: { kind: 'all' }, q: '', tag: '', sort: 'name', order: 'asc', minRating: 0, video: null, trash: false,
   });
 });
 
@@ -61,4 +61,11 @@ test('viewChange resets sorting when entering or leaving recent', () => {
   const recent = parseRoute(new URL('http://x/recent'));
   expect(viewChange(recent, { kind: 'folder', root: 'A', dir: '' }))
     .toEqual({ view: { kind: 'folder', root: 'A', dir: '' }, q: '', video: null, sort: 'name', order: 'asc' });
+});
+
+test('trash is independent of the view and survives a view change', () => {
+  const r = parseRoute(new URL('http://x/favorites?trash=1'));
+  expect(r).toMatchObject({ view: { kind: 'favorites' }, trash: true });
+  expect(routeToUrl(r)).toBe('/favorites?trash=1');
+  expect(routeToUrl({ ...r, ...viewChange(r, { kind: 'folder', root: 'A', dir: '' }) })).toBe('/folder/A?trash=1');
 });

@@ -466,11 +466,20 @@ func (m *Manager) Stop(id string) {
 }
 
 // StopAll beendet alle Sitzungen.
-func (m *Manager) StopAll() {
+func (m *Manager) StopAll() { m.stopWhere(func(*Session) bool { return true }) }
+
+// StopVideo beendet die Sitzungen zu einem Video.
+func (m *Manager) StopVideo(id int64) {
+	m.stopWhere(func(s *Session) bool { return s.video.ID == id })
+}
+
+func (m *Manager) stopWhere(match func(*Session) bool) {
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
+	for id, s := range m.sessions {
+		if match(s) {
+			ids = append(ids, id)
+		}
 	}
 	m.mu.Unlock()
 	for _, id := range ids {

@@ -10,6 +10,7 @@
   import { createRecovery, playTimeout, resumePosition, retryDelay, startPosition } from '../lib/recovery';
   import { createStallDetector } from '../lib/stall';
   import { showToast } from '../lib/toast';
+  import { formatSize } from '../lib/format';
   import Stars from './Stars.svelte';
   import FavoriteButton from './FavoriteButton.svelte';
   import TagEditor from './TagEditor.svelte';
@@ -291,12 +292,6 @@
   const where = $derived(video ? [video.root, video.dir].filter(Boolean).join(' / ') : '');
   const MODES = { direct: 'Direkt', remux: 'Umverpackt (Remux)', transcode: 'Umgewandelt' } as const;
 
-  function size(bytes: number): string {
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let n = bytes, i = 0;
-    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-    return `${n.toLocaleString('de-DE', { maximumFractionDigits: i >= 3 ? 2 : 1 })} ${units[i]}`;
-  }
   const details = $derived.by(() => {
     if (!video) return [];
     const v = video;
@@ -306,7 +301,7 @@
       ['Audio', v.audioCodec || '–'],
       ['Container', v.container || '–'],
       ['HDR', v.hdr ? v.hdr.toUpperCase() : 'Nein'],
-      ['Größe', size(v.size)],
+      ['Größe', formatSize(v.size)],
     ];
     if (resp) rows.push(['Abspielart', MODES[resp.mode] + (resp.tonemap ? ', HDR → SDR' : '')]);
     return rows;

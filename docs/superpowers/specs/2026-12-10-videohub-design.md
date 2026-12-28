@@ -50,6 +50,7 @@ Das gilt auch für MPG, HEVC, 4K und HDR.
 - Metadaten aus dem Netz (Scraper), Darsteller, Studios, Szenen-Marker, Plugins,
   Fremdschnittstellen (also nicht das, was Stash überladen macht).
 - Verwalten der Dateien selbst: Videohub benennt nicht um, verschiebt nicht, löscht nicht.
+  (Seit 2026-12-28 mit einer Ausnahme, dem Papierkorb: `2026-12-28-papierkorb-design.md`.)
 - Mobile Apps oder ein Smart-TV-Client. Ziel ist der Browser am PC.
 - Dauerhaftes Vorab-Umwandeln der ganzen Sammlung in browsertaugliche Formate.
 - Übernahme von Daten oder Vorschauen aus Stash (vom Nutzer verneint).

@@ -183,7 +183,7 @@ func TestSetTagsNormalizes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"Strand", "Urlaub"}, got.Tags)
 
-	tags, err := d.ListTags()
+	tags, err := d.ListTags(false)
 	require.NoError(t, err)
 	require.Equal(t, []TagCount{{"Strand", 1}, {"Urlaub", 1}}, tags, "ungenutzter Tag 'alt' ist gelöscht")
 
@@ -240,7 +240,7 @@ func TestMissingHidden(t *testing.T) {
 	got, _, _ = d.ListVideos(Query{Text: "b.mp4"})
 	require.Empty(t, got)
 
-	fc, err := d.FolderCounts()
+	fc, err := d.FolderCounts(false)
 	require.NoError(t, err)
 	require.Equal(t, []FolderCount{{"R", "", 1}}, fc)
 }

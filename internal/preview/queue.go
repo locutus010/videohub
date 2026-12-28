@@ -2,8 +2,10 @@ package preview
 
 import (
 	"context"
+	"errors"
 	"github.com/locutus010/videohub/internal/db"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -156,7 +158,10 @@ func (q *Queue) process(ctx context.Context, v db.Video) bool {
 		return false
 	}
 	if !ok {
-		q.logger().Info("Vorschau überholt, Datei wurde inzwischen geändert", "id", v.ID)
+		q.logger().Info("Vorschau überholt, Datei wurde inzwischen geändert, verschoben oder gelöscht", "id", v.ID)
+		if _, e := q.DB.GetVideo(v.ID); errors.Is(e, db.ErrNotFound) {
+			_ = os.RemoveAll(Dir(q.CacheDir, v.ID)) // endgültig gelöscht: keine Reste
+		}
 	}
 	return true
 }

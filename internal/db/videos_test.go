@@ -255,7 +255,7 @@ func TestReopenKeepsData(t *testing.T) {
 	require.True(t, ok)
 	var ver int
 	require.NoError(t, d.sql.QueryRow("PRAGMA user_version").Scan(&ver))
-	require.Equal(t, 2, ver)
+	require.Equal(t, 3, ver)
 	var fk, bt int
 	require.NoError(t, d.sql.QueryRow("PRAGMA foreign_keys").Scan(&fk))
 	require.NoError(t, d.sql.QueryRow("PRAGMA busy_timeout").Scan(&bt))
