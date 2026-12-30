@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -158,4 +159,26 @@ func TestPlayEndpointModes(t *testing.T) {
 	assert.Equal(t, 204, do(e.h, "DELETE", "/api/play/"+r.Session, "", e.cookie).Code)
 	assert.Equal(t, 404, e.get(r.URL, nil).Code)
 	assert.False(t, e.pb.CPUBusy())
+}
+
+// AV1 aus MKV wird nur umverpackt: fMP4-Segmente mit gemeinsamem Kopf.
+func TestPlayAV1Remux(t *testing.T) {
+	enc, err := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+	if err != nil || !strings.Contains(string(enc), "libsvtav1") {
+		t.Skip("ffmpeg mit libsvtav1 nicht verfügbar")
+	}
+	e := newPlayEnv(t)
+	id := e.addVideo(t, "av1.mkv", media.TestVideoOpts{Seconds: 5, VideoCodec: "libsvtav1", Audio: true})
+	r := e.play(t, id, `{"caps":{"H264":true,"AV1":true,"AAC":true},"force":""}`)
+	assert.Equal(t, "remux", r.Mode)
+	for _, name := range []string{"init.mp4", "0.m4s"} {
+		rec := e.get("/api/hls/"+r.Session+"/"+name, nil)
+		require.Equal(t, 200, rec.Code, name)
+		assert.Equal(t, "video/mp4", rec.Header().Get("Content-Type"), name)
+		assert.Greater(t, rec.Body.Len(), 500, name)
+	}
+	for _, name := range []string{"0.ts", "99.m4s", "x.m4s", "lauf.mp4"} {
+		assert.Equal(t, 404, e.get("/api/hls/"+r.Session+"/"+name, nil).Code, name)
+	}
+	assert.Equal(t, 404, e.get("/api/hls/unbekannt/init.mp4", nil).Code)
 }

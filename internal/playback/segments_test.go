@@ -32,7 +32,7 @@ func TestPlanSegmentsKeyframes(t *testing.T) {
 }
 
 func TestPlaylist(t *testing.T) {
-	p := Playlist([]float64{0, 6, 12}, 20, func(i int) string { return "seg/" + string(rune('0'+i)) + ".ts" })
+	p := Playlist([]float64{0, 6, 12}, 20, "", func(i int) string { return "seg/" + string(rune('0'+i)) + ".ts" })
 	for _, want := range []string{"#EXTM3U\n", "#EXT-X-VERSION:3\n", "#EXT-X-PLAYLIST-TYPE:VOD\n",
 		"#EXT-X-TARGETDURATION:8\n", "#EXTINF:6.000,\nseg/0.ts\n", "#EXTINF:6.000,\nseg/1.ts\n",
 		"#EXTINF:8.000,\nseg/2.ts\n"} {

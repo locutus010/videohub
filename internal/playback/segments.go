@@ -153,21 +153,41 @@ func PlanSegments(duration float64, keyframes []float64, target float64) []float
 	return starts
 }
 
-// Playlist erzeugt die VOD-Playlist zu den Startzeiten.
-func Playlist(starts []float64, duration float64, segURL func(i int) string) string {
+// longestSegment ist die Länge des längsten geplanten Segments.
+func longestSegment(starts []float64, duration float64) float64 {
+	longest := 0.0
+	for i, s := range starts {
+		end := duration
+		if i+1 < len(starts) {
+			end = starts[i+1]
+		}
+		longest = math.Max(longest, end-s)
+	}
+	return longest
+}
+
+// Playlist erzeugt die VOD-Playlist zu den Startzeiten. initURL ist der gemeinsame Kopf
+// von fMP4-Segmenten, bei MPEG-TS leer.
+func Playlist(starts []float64, duration float64, initURL string, segURL func(i int) string) string {
 	durs := make([]float64, len(starts))
-	maxDur := 0.0
+	maxDur := longestSegment(starts, duration)
 	for i := range starts {
 		end := duration
 		if i+1 < len(starts) {
 			end = starts[i+1]
 		}
 		durs[i] = end - starts[i]
-		maxDur = math.Max(maxDur, durs[i])
 	}
 	var b strings.Builder
-	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+	version := 3
+	if initURL != "" {
+		version = 7
+	}
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n#EXT-X-PLAYLIST-TYPE:VOD\n", version)
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n", int(math.Ceil(maxDur)))
+	if initURL != "" {
+		fmt.Fprintf(&b, "#EXT-X-MAP:URI=\"%s\"\n", initURL)
+	}
 	for i, d := range durs {
 		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s\n", d, segURL(i))
 	}

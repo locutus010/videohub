@@ -206,8 +206,9 @@ Browser meldet dazu seine Fähigkeiten (`MediaSource.isTypeSupported` /
 |---|---|
 | Browser kann Container und Codecs (MP4/H.264, AV1, WebM, …) | **Direkt**: Datei mit HTTP-Range-Anfragen, kein Umwandeln |
 | Codecs passen, Container nicht (z. B. MKV mit H.264/AAC) | **Umverpacken** ohne Neu-Kodieren (Remux), als HLS |
+| Browser kann AV1, Container oder Ton passt nicht (z. B. MKV mit AV1/Opus) | **Umverpacken** wie oben, aber in fMP4-Segmente (MPEG-TS kann kein AV1); Ton außer AAC wird zu AAC. Ergänzt am 2026-12-30, vorher Umwandeln |
 | Codec passt nicht, **4K-HEVC** | **Umwandeln auf der GPU** (NVDEC → NVENC) nach H.264 + AAC, als HLS |
-| Codec passt nicht, alles andere (MPEG-2, HEVC unter 4K, AV1, …) | **Umwandeln auf dem Prozessor** (x264, schnelle Voreinstellung) nach H.264 + AAC, als HLS |
+| Codec passt nicht, alles andere (MPEG-2, HEVC unter 4K, AV1 ohne Browser-Unterstützung, …) | **Umwandeln auf dem Prozessor** (x264, schnelle Voreinstellung) nach H.264 + AAC, als HLS |
 | HDR-Quelle, Browser/Monitor kann HDR, Codec abspielbar | **Direkt** in HDR |
 | HDR-Quelle 4K-HEVC, Browser kann kein HDR | Umwandeln mit **Tone-Mapping** nach SDR H.264 **auf der GPU** (Jellyfin-ffmpeg `tonemap_cuda`), als HLS |
 | HDR-Quelle sonst (z. B. AV1 HDR), Browser kann kein HDR | Tone-Mapping auf dem Prozessor; bei 4K ggf. mit verringerter Ausgabeauflösung, damit es in Echtzeit bleibt |
@@ -218,6 +219,8 @@ Browser meldet dazu seine Fähigkeiten (`MediaSource.isTypeSupported` /
 - **HLS beim Umwandeln**, damit auch in umgewandelten Videos frei gespult werden kann:
   Der Server erzeugt Segmente (z. B. 4–6 s) bei Bedarf ab der angefragten Position.
   Springt der Nutzer weit, startet ffmpeg an der neuen Stelle neu.
+- **AV1 mit mehr als 30 s zwischen zwei Schlüsselbildern** wird umgewandelt statt umverpackt:
+  geschnitten werden kann nur an Schlüsselbildern, die Segmente würden sonst zu groß.
 - Pro Sitzung läuft höchstens ein Umwandlungsprozess. Beim Schließen des Players
   oder nach einer Zeit ohne Anfragen wird er beendet und der Zwischenspeicher
   aufgeräumt.

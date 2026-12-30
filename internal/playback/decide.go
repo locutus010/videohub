@@ -35,6 +35,7 @@ type Decision struct {
 	Tonemap   bool
 	MaxHeight int
 	CopyAudio bool
+	FMP4      bool // Segmente als fragmentiertes MP4 statt MPEG-TS (nur Remux)
 }
 
 func videoOK(codec string, c Caps) bool {
@@ -96,7 +97,11 @@ func Decide(info media.Info, caps Caps, force string, gpu bool) Decision {
 		return Decision{Mode: ModeDirect}
 	}
 	// Umverpackt wird nach MPEG-TS; der TS-Demuxer von hls.js kennt nur H.264 und HEVC.
-	// AV1/VP9 aus anderen Containern werden daher umgewandelt.
+	// AV1 geht daher als fMP4, dort bleibt nur AAC unverändert. VP9 aus anderen Containern
+	// wird umgewandelt.
+	if vOK && info.VideoCodec == "av1" && !needTonemap {
+		return Decision{Mode: ModeRemux, FMP4: true, CopyAudio: info.AudioCodec == "aac"}
+	}
 	if vOK && remuxable(info.VideoCodec) && !needTonemap {
 		return Decision{Mode: ModeRemux, CopyAudio: copyAudio}
 	}

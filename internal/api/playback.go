@@ -147,14 +147,28 @@ func (h *playbackHandler) playlist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *playbackHandler) segment(w http.ResponseWriter, r *http.Request) {
-	num, ok := strings.CutSuffix(r.PathValue("segment"), ".ts")
+	name := r.PathValue("segment")
+	if name == "init.mp4" {
+		path, err := h.deps.Playback.Init(r.PathValue("session"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, "Segment nicht gefunden")
+			return
+		}
+		serveSegment(w, r, path)
+		return
+	}
+	ext := filepath.Ext(name)
+	num := strings.TrimSuffix(name, ext)
 	n, err := strconv.Atoi(num)
-	if !ok || err != nil || n < 0 || strconv.Itoa(n) != num {
+	if segmentTypes[ext] == "" || err != nil || n < 0 || strconv.Itoa(n) != num {
 		writeError(w, http.StatusNotFound, "Segment nicht gefunden")
 		return
 	}
 	path, err := h.deps.Playback.Segment(r.Context(), r.PathValue("session"), n)
 	switch {
+	case err == nil && filepath.Ext(path) != ext: // die Sitzung liefert ein anderes Format
+		writeError(w, http.StatusNotFound, "Segment nicht gefunden")
+		return
 	case errors.Is(err, playback.ErrNoSession), errors.Is(err, playback.ErrNoSegment):
 		writeError(w, http.StatusNotFound, "Segment nicht gefunden")
 		return
@@ -165,6 +179,13 @@ func (h *playbackHandler) segment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Segment konnte nicht erzeugt werden")
 		return
 	}
+	serveSegment(w, r, path)
+}
+
+// segmentTypes: Endung der Segmentdateien → Content-Type.
+var segmentTypes = map[string]string{".ts": "video/mp2t", ".m4s": "video/mp4", ".mp4": "video/mp4"}
+
+func serveSegment(w http.ResponseWriter, r *http.Request, path string) {
 	f, err := os.Open(path)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Segment nicht gefunden")
@@ -176,7 +197,7 @@ func (h *playbackHandler) segment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Segment nicht gefunden")
 		return
 	}
-	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Content-Type", segmentTypes[filepath.Ext(path)])
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }

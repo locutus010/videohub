@@ -36,6 +36,10 @@ const (
 	resumeAhead = 15
 	keepBehind  = 10
 	governEvery = 250 * time.Millisecond
+
+	// maxCopySegment: AV1 kann beliebig große Abstände zwischen Schlüsselbildern haben. Würde
+	// ein Segment beim Umverpacken länger (Sekunden), wird stattdessen umgewandelt.
+	maxCopySegment = 30.0
 )
 
 var (
@@ -171,13 +175,9 @@ func (m *Manager) Start(ctx context.Context, v db.Video, absPath string, d Decis
 		var err error
 		kf, err = Keyframes(ctx, m.FFprobe, absPath)
 		if err != nil || len(kf) == 0 {
-			// Ohne Schlüsselbilder lässt sich nicht verlustfrei schneiden: auf dem Prozessor umwandeln.
+			// Ohne Schlüsselbilder lässt sich nicht verlustfrei schneiden.
 			m.logger().Warn("Keine Schlüsselbilder gefunden, wandle stattdessen um", "id", v.ID, "datei", v.RelPath, "fehler", err)
-			d = Decision{Mode: ModeTranscode, Encoder: EncoderCPU, CopyAudio: d.CopyAudio}
-			if v.Info.Is4K() {
-				d.MaxHeight = 1080
-			}
-			kf = nil
+			d, kf = cpuFallback(v, d), nil
 		}
 	}
 	s := &Session{
@@ -192,14 +192,74 @@ func (m *Manager) Start(ctx context.Context, v db.Video, absPath string, d Decis
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return nil, fmt.Errorf("Sitzungsordner anlegen: %w", err)
 	}
+	if s.D.FMP4 {
+		var err error
+		if l := longestSegment(s.Starts, v.Info.Duration); l > maxCopySegment {
+			err = fmt.Errorf("Schlüsselbilder bis zu %.0f s auseinander", l)
+		} else {
+			err = m.writeHead(ctx, s)
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				_ = os.RemoveAll(s.dir)
+				return nil, ctx.Err()
+			}
+			m.logger().Warn("Umverpacken nicht möglich, wandle stattdessen um", "id", v.ID, "datei", v.RelPath, "fehler", err)
+			s.D, s.videoStart = cpuFallback(v, d), 0
+			s.Starts = PlanSegments(v.Info.Duration, nil, SegmentTarget)
+		}
+	}
 	m.mu.Lock()
 	if m.sessions == nil {
 		m.sessions = map[string]*Session{}
 	}
 	m.sessions[s.ID] = s
 	m.mu.Unlock()
-	m.logger().Info("Abspielsitzung gestartet", "sitzung", s.ID, "id", v.ID, "art", d.Mode, "encoder", d.Encoder, "segmente", len(s.Starts))
+	m.logger().Info("Abspielsitzung gestartet", "sitzung", s.ID, "id", v.ID, "art", s.D.Mode, "encoder", s.D.Encoder, "segmente", len(s.Starts))
 	return s, nil
+}
+
+// cpuFallback ersetzt ein Umverpacken, das nicht geht, durch Umwandeln auf dem Prozessor.
+func cpuFallback(v db.Video, d Decision) Decision {
+	f := Decision{Mode: ModeTranscode, Encoder: EncoderCPU, CopyAudio: d.CopyAudio}
+	if v.Info.Is4K() {
+		f.MaxHeight = 1080
+	}
+	return f
+}
+
+// writeHead erzeugt den gemeinsamen Kopf der fMP4-Segmente (initPath).
+func (m *Manager) writeHead(ctx context.Context, s *Session) error {
+	// Eigener Ordner: das angefangene Segment dieses Laufs darf nicht als Segment 0 gelten.
+	tmp := filepath.Join(s.dir, "kopf")
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	args, err := BuildHeadArgs(CmdInput{FFmpeg: m.FFmpeg, Src: s.src, OutDir: tmp, Info: s.video.Info, D: s.D, VideoStart: s.videoStart})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, segmentWait)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, m.FFmpeg, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("MP4-Kopf erzeugen: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return os.Rename(filepath.Join(tmp, headFile), s.initPath())
+}
+
+func (s *Session) initPath() string { return filepath.Join(s.dir, "init.mp4") }
+
+// Init liefert den Pfad des gemeinsamen Kopfs der fMP4-Segmente.
+func (m *Manager) Init(id string) (string, error) {
+	s, err := m.session(id)
+	if err != nil {
+		return "", err
+	}
+	if !s.D.FMP4 {
+		return "", ErrNoSegment
+	}
+	return s.initPath(), nil
 }
 
 // session sucht die Sitzung und vermerkt die Anfrage.
@@ -222,8 +282,12 @@ func (m *Manager) Playlist(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return Playlist(s.Starts, s.video.Info.Duration, func(i int) string {
-		return "/api/hls/" + s.ID + "/" + strconv.Itoa(i) + ".ts"
+	base, initURL := "/api/hls/"+s.ID+"/", ""
+	if s.D.FMP4 {
+		initURL = base + "init.mp4"
+	}
+	return Playlist(s.Starts, s.video.Info.Duration, initURL, func(i int) string {
+		return base + strconv.Itoa(i) + segExt(s.D)
 	}), nil
 }
 
@@ -283,14 +347,14 @@ func (m *Manager) segmentStep(s *Session, n int) (string, error) {
 	return "", m.restart(s, n)
 }
 
-func (s *Session) segPath(n int) string { return filepath.Join(s.dir, strconv.Itoa(n)+".ts") }
+func (s *Session) segPath(n int) string { return filepath.Join(s.dir, strconv.Itoa(n)+segExt(s.D)) }
 
 func (s *Session) exists(n int) bool {
 	_, err := os.Stat(s.segPath(n))
 	return err == nil
 }
 
-// ready: n.ts ist vollständig. Ein Segment des laufenden Prozesses ist fertig, sobald
+// ready: Segment n ist vollständig. Ein Segment des laufenden Prozesses ist fertig, sobald
 // das nächste begonnen hat oder der Prozess fehlerfrei endete.
 func (s *Session) ready(n int) bool {
 	if s.done[n] {

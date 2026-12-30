@@ -23,6 +23,20 @@ type CmdInput struct {
 
 const cutSlack = 0.1
 
+// headFile ist der Kopf, den jeder fMP4-Lauf neben seine Segmente schreibt.
+const headFile = "lauf.mp4"
+
+// fmp4Options: frag_custom schließt je Segment genau ein Fragment ab. Die übrigen lassen die
+// Zeitstempel des Originals stehen; sonst begänne jeder ffmpeg-Lauf wieder bei 0.
+const fmp4Options = "movflags=+frag_custom+empty_moov+default_base_moof+frag_discont:use_editlist=0:avoid_negative_ts=disabled"
+
+func segExt(d Decision) string {
+	if d.FMP4 {
+		return ".m4s"
+	}
+	return ".ts"
+}
+
 func sec(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) }
 
 // secFloor rundet auf ganze Millisekunden ab, damit ein Schlüsselbild bei genau
@@ -30,7 +44,7 @@ func sec(v float64) string { return strconv.FormatFloat(v, 'f', 3, 64) }
 func secFloor(v float64) string { return sec(math.Floor(v*1000+1e-6) / 1000) }
 
 // BuildArgs baut die ffmpeg-Argumente (ohne Programmnamen), die die Segmente
-// From.. als OutDir/<n>.ts schreiben. Der Aufruf erfolgt immer ohne Shell.
+// From.. als OutDir/<n>.ts (bei FMP4 <n>.m4s) schreiben. Der Aufruf erfolgt immer ohne Shell.
 func BuildArgs(in CmdInput) ([]string, error) {
 	if in.From < 0 || in.From >= len(in.Starts) {
 		return nil, fmt.Errorf("Segment %d liegt außerhalb des Plans (%d Segmente)", in.From, len(in.Starts))
@@ -103,16 +117,43 @@ func BuildArgs(in CmdInput) ([]string, error) {
 		a = append(a, "-c:a", "aac", "-ac", "2", "-b:a", "192k")
 	}
 
-	a = append(a, "-f", "segment", "-segment_format", "mpegts")
+	if in.D.FMP4 && in.From == 0 {
+		// Der Vorlauf von AAC kann vor 0 liegen; fMP4 speichert die Zeit vorzeichenlos.
+		a = append(a, "-bsf:a", "noise=drop=lt(pts\\,0)")
+	}
+
+	format := "mpegts"
+	if in.D.FMP4 {
+		format = "mp4"
+	}
+	a = append(a, "-f", "segment", "-segment_format", format)
 	if cutList != "" {
 		a = append(a, "-segment_times", cutList)
 	} else {
 		a = append(a, "-segment_time", "1000000")
 	}
-	// mpegts_copyts=1 (Option des TS-Muxers, daher über segment_format_options): ohne sie
-	// addiert der Muxer 1,4 s Anfangsverzögerung auf jedes Segment.
 	a = append(a, "-segment_start_number", strconv.Itoa(in.From),
-		"-avoid_negative_ts", "disabled", "-reset_timestamps", "0", "-output_ts_offset", seek, "-segment_format_options", "mpegts_copyts=1",
-		filepath.Join(in.OutDir, "%d.ts"))
-	return a, nil
+		"-avoid_negative_ts", "disabled", "-reset_timestamps", "0", "-output_ts_offset", seek)
+	if in.D.FMP4 {
+		// Der Kopf (moov) steht in einer eigenen Datei, die Segmente enthalten nur Fragmente.
+		a = append(a, "-individual_header_trailer", "0", "-segment_header_filename", filepath.Join(in.OutDir, headFile),
+			"-segment_format_options", fmp4Options)
+	} else {
+		// mpegts_copyts=1 (Option des TS-Muxers, daher über segment_format_options): ohne sie
+		// addiert der Muxer 1,4 s Anfangsverzögerung auf jedes Segment.
+		a = append(a, "-segment_format_options", "mpegts_copyts=1")
+	}
+	return append(a, filepath.Join(in.OutDir, "%d"+segExt(in.D))), nil
+}
+
+// BuildHeadArgs baut einen kurzen Lauf, der nur dem fMP4-Kopf (OutDir/headFile) dient. Der Kopf
+// hängt nicht von der Startstelle ab und gilt daher für die Segmente aller Läufe.
+func BuildHeadArgs(in CmdInput) ([]string, error) {
+	in.Starts, in.From = []float64{0}, 0
+	a, err := BuildArgs(in)
+	if err != nil {
+		return nil, err
+	}
+	last := len(a) - 1
+	return append(a[:last:last], "-t", "0.1", a[last]), nil
 }
